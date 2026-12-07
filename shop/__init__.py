@@ -1,13 +1,16 @@
 """Логика магазина: покупка и выбор машин."""
 
 from cars import CARS
+from game.localize import t
 
 
 def purchase_label(save, car):
     owned = save.data["owned"]
     if car.id in owned:
-        return ("ВЫБРАНО", False) if save.data["selected_car"] == car.id else ("ВЫБРАТЬ ЭТУ", True)
-    return ("КУПИТЬ ЗА %d" % car.price, save.data["coins"] >= car.price)
+        if save.data["selected_car"] == car.id:
+            return t("selected_car"), False
+        return t("select_car"), True
+    return t("buy_for", car.price), save.data["coins"] >= car.price
 
 
 def shop_action(save, shop_index):

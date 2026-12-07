@@ -3,6 +3,7 @@
 import math
 
 from game.constants import COL_ACCENT, COL_DANGER, COL_DIM, COL_PANEL, COL_TEXT, COL_SHADOW
+from game.localize import t
 from ui.widgets import txt
 
 DIAL_CX, DIAL_CY, DIAL_R = 396, 622, 54
@@ -34,4 +35,4 @@ def draw_speedometer(g):
     cv.create_oval(cx - 4, cy - 4, cx + 4, cy + 4, fill=COL_ACCENT, outline="")
     kmh = int(g.speed * 0.36)
     txt(cv, cx, cy + 20, str(kmh), 14, COL_TEXT)
-    txt(cv, cx, cy + 34, "КМ/Ч", 8, COL_DIM)
+    txt(cv, cx, cy + 34, t("kmh"), 8, COL_DIM)

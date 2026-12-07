@@ -3,21 +3,22 @@
 import math
 import random
 
+from game.localize import t
 from game.utils import shade, lighten
 
 
-# id: (название, множитель сцепления)
+# id: (множитель сцепления)
 WEATHERS = {
-    "clear": ("ЯСНО", 1.00),
-    "rain": ("ДОЖДЬ", 0.70),
-    "snow": ("СНЕГ", 0.45),
-    "night": ("НОЧЬ", 0.95),
-    "fog": ("ТУМАН", 0.85),
+    "clear": ("w_clear", 1.00),
+    "rain": ("w_rain", 0.70),
+    "snow": ("w_snow", 0.45),
+    "night": ("w_night", 0.95),
+    "fog": ("w_fog", 0.85),
 }
 
 
 def weather_name(wid):
-    return WEATHERS.get(wid, WEATHERS["clear"])[0]
+    return t(WEATHERS.get(wid, WEATHERS["clear"])[0])
 
 
 def weather_grip(wid):

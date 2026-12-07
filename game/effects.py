@@ -43,6 +43,21 @@ def spawn_sparkle(g, x, y, color="#ffe9a8"):
            random.uniform(0.4, 0.8), color, random.randint(2, 3))
 
 
+def spawn_smoke(g, x, y, color="#9a9aa8"):
+    """Дым из-под капота при поломке: медленные клубы вверх."""
+    _spawn(g, x + random.uniform(-6, 6), y + random.uniform(-4, 4),
+           random.uniform(-18, 18), random.uniform(-70, -30),
+           random.uniform(0.5, 1.0), color, random.randint(3, 5))
+
+
+def spawn_flame(g, x, y):
+    """Пламя из выхлопа при включённом NOS."""
+    col = "#ffcd75" if random.random() < 0.6 else "#ff2e63"
+    _spawn(g, x + random.uniform(-4, 4), y,
+           random.uniform(-25, 25), random.uniform(120, 220),
+           random.uniform(0.15, 0.3), col, random.randint(2, 4))
+
+
 def spawn_coin_fly(g, x, y, tx, ty, n=8):
     for _ in range(n):
         _spawn(g, x + random.uniform(-16, 16), y + random.uniform(-16, 16),
