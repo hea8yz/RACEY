@@ -10,12 +10,11 @@
 import os
 import random
 import time
-import tkinter as tk
 import traceback
 
 from cars import CAR_IDS, get_car
 from cars.sprites import DECO, SPRITES
-from game import campaign, effects, story, tuning
+from game import effects, tuning
 from game import inputs
 from game.constants import (BREAK_CHANCE, BREAK_HEALTH, BREAK_SPEED_HIT,
                             COL_ACCENT, COL_DANGER, COL_SHADOW, COL_TEXT,
@@ -24,7 +23,7 @@ from game.constants import (BREAK_CHANCE, BREAK_HEALTH, BREAK_SPEED_HIT,
                             MODE_CLASSIC, MODE_RACE, MODE_TIME, NOS_ACCEL,
                             NOS_CHECKPOINT, NOS_DRAIN, NOS_LAP, NOS_MAX,
                             NOS_MIN_FILL, NOS_PICKUP, NOS_REGEN, NOS_SPEED,
-                            PIT_TIME, PIT_ZONE, RACE_REWARDS, ST_CUT,
+                            LOAD_TIME, PIT_TIME, PIT_ZONE, RACE_REWARDS, ST_CUT,
                             ST_DIALOG, ST_GAME, ST_GARAGE, ST_KEYS, ST_LOAD,
                             ST_MENU, ST_OVER, ST_SETTINGS, ST_STORY, ST_TRACKS,
                             ST_TUNE, TA_LAP_BONUS, TA_PICKUP_BONUS,
@@ -42,7 +41,8 @@ from tracks import CIRCUITS, TRACKS, WeatherFX, adjust_palette, weather_grip
 from ui import cutscene, screens
 from ui import story as story_screen
 from ui import tune as tune_screen
-from ui.widgets import draw_deco, draw_sprite, fade_overlay, txt
+from ui.canvas_pool import PoolCanvas
+from ui.widgets import clear_photo_cache, draw_deco, draw_sprite, fade_overlay, txt
 
 CHECKPOINT_GAP = 1000.0
 CHECKPOINT_TIME = 5.0
@@ -58,8 +58,8 @@ class Game:
 
     def __init__(self, root):
         self.root = root
-        self.canvas = tk.Canvas(root, width=WIDTH, height=HEIGHT,
-                                bg="#1a1c2c", highlightthickness=0)
+        self.canvas = PoolCanvas(root, width=WIDTH, height=HEIGHT,
+                                 bg="#1a1c2c", highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
         self.save = SaveManager()
         set_lang(self.save.data.get("lang") or "ru")
@@ -75,11 +75,63 @@ class Game:
         self.keys = set()
         self.paused = False
 
-        self.particles = []
-        self.skids = []
+        # --- Пулы частиц/следов фиксированной ёмкости (нужны с первого кадра) ---
+        effects.reset(self)
         self.menu_dist = 0.0
         self.load_t = 0.0
+        self.load_ratio = 0.0
+        self._after_id = None
+        self._prof = []
+        # Скаляры анимаций UI нужны _tick с первого кадра загрузки —
+        # поэтому базовые значения задаём сразу, а не на шагах загрузки.
+        self.gar_off = 0.0
+        self.stat_fill = 0.0
+        self.buy_fx = 0.0
+        self.gar_banner = ""
+        self.gar_banner_t = 0.0
+        self.tune_banner = ""
+        self.tune_banner_t = 0.0
+        self.tune_ok = True
+        self.banner = ""
+        self.banner_t = 0.0
+        self.mig_banner_t = 4.0 if self.save.data.get("migrated_from") else 0.0
+        # Минимум для плавной работы _tick до завершения шагов загрузки:
+        self.speed = 0.0
+        self.dist = 0.0
+        self.needle = 0.0
+        self.score = 0
+        self.display_score = 0
+        self.mult = 1.0
+        self.stats = None
 
+        # --- Кампания / катсцены / диалоги (данные грузятся на шаге campaign) ---
+        self.campaign_ctx = None
+        self.capture_action = None
+
+        # --- Поэтапная загрузка: один маленький шаг за кадр через игровой цикл,
+        # окно остаётся отзывчивым, прогресс-бар отражает реальную работу ---
+        self.load_done = 0
+        self._load_steps = (
+            ("save", self._load_save),
+            ("cars", self._load_cars),
+            ("tracks", self._load_tracks),
+            ("campaign", self._load_campaign),
+            ("run", self._load_run),
+        )
+        self._bind()
+        # --- ФИКС ЧЁРНОГО ЭКРАНА: запускаем игровой цикл ---
+        self.run()
+
+    # ---------------- Поэтапная загрузка (ST_LOAD) ----------------
+
+    def _load_save(self):
+        """Проверка целостности сохранения."""
+        if "coins" not in self.save.data or "owned" not in self.save.data:
+            raise ValueError("save: отсутствуют обязательные поля")
+        self.mig_banner_t = 4.0 if self.save.data.get("migrated_from") else 0.0
+
+    def _load_cars(self):
+        """Каталог машин и выбранная машина (данные и так мгновенные словари)."""
         self.car = get_car(self.save.data["selected_car"])
         self.shop_index = (CAR_IDS.index(self.save.data["selected_car"])
                            if self.save.data["selected_car"] in CAR_IDS else 0)
@@ -91,10 +143,17 @@ class Game:
         self.tune_banner = ""
         self.tune_banner_t = 0.0
         self.tune_ok = True
-        self.mig_banner_t = 4.0 if self.save.data.get("migrated_from") else 0.0
 
-        # --- Кампания / катсцены / диалоги ---
-        self.campaign_ctx = None
+    def _load_tracks(self):
+        """Валидация выбранной трассы."""
+        idx = self.save.data["selected_track"]
+        if not (0 <= idx < len(TRACKS)):
+            self.save.data["selected_track"] = 0
+            self.save.save()
+
+    def _load_campaign(self):
+        """Сюжетные данные грузим только здесь — по требованию (лениво)."""
+        from game import campaign, story
         self.cut_lines = []
         self.cut_i = 0
         self.cut_t = 0.0
@@ -103,17 +162,21 @@ class Game:
         self.dlg_i = 0
         self.dlg_t = 0.0
         self.dlg_phase = "pre"
-        self.dlg_rival_spec = story.HERO_PORTRAIT if hasattr(story, "HERO_PORTRAIT") \
-            else {"skin": "#e8b08a", "hair": "#2a2a35",
-                  "shirt": "#2f5fd0", "acc": "#f4f4f4"}
+        self.dlg_rival_spec = (story.HERO_PORTRAIT
+                               if hasattr(story, "HERO_PORTRAIT")
+                               else {"skin": "#e8b08a", "hair": "#2a2a35",
+                                     "shirt": "#2f5fd0", "acc": "#f4f4f4"})
         self.dlg_rival_name = ""
         self.story_sel = campaign.prog(self.save)["ch"]
-        self.capture_action = None
 
+    def _load_run(self):
+        """Подготовка мира первого (ещё не начатого) заезда."""
         self._reset_run()
-        self._bind()
-        # --- ФИКС ЧЁРНОГО ЭКРАНА: запускаем игровой цикл ---
-        self.run()
+        if os.environ.get("RACEY_PROFILE"):
+            total = sum(ms for _name, ms in self._prof)
+            lines = ["%s: %.2f ms" % (name, ms) for name, ms in self._prof]
+            print("[RACEY] загрузка: всего %.2f ms" % total)
+            print("[RACEY]   " + "\n[RACEY]   ".join(lines))
 
     # ---------------- Инициализация заезда ----------------
 
@@ -160,6 +223,7 @@ class Game:
         self.pit_t = 0.0
         self.hits = 0
         self.smoke_t = 0.0
+        effects.reset(self)
 
     def set_state(self, state):
         self.state = state
@@ -355,6 +419,7 @@ class Game:
     # ---------------- Кампания ----------------
 
     def open_campaign(self):
+        from game import campaign
         self.story_sel = campaign.prog(self.save)["ch"]
         self.set_state(ST_STORY)
 
@@ -362,6 +427,7 @@ class Game:
         self.story_sel = index
 
     def launch_campaign_event(self, ci, ei, skip_cut=False):
+        from game import story
         ev = story.event(ci, ei)
         ti = TRACK_INDEX.get(ev["track"])
         if ti is None:
@@ -475,6 +541,13 @@ class Game:
 
     def quit_app(self):
         self.running = False
+        if self._after_id is not None:
+            try:
+                self.root.after_cancel(self._after_id)
+            except Exception:
+                pass
+            self._after_id = None
+        clear_photo_cache()
         self.save.save()
         self.root.destroy()
 
@@ -493,9 +566,14 @@ class Game:
             self._fatal()
             return
         if self.running:
-            self.root.after(int(1000 / FPS), self._loop)
+            # ЕДИНСТВЕННАЯ точка планирования кадра. Раньше after() вызывался
+            # и здесь, и в конце _tick(): каждый исполненный колбэк добавлял
+            # два новых, tkinter исполняет все просроченные таймеры за один
+            # цикл — очередь росла экспоненциально, окно «умирало» ещё на
+            # загрузке, а память взрывалась.
+            self._after_id = self.root.after(int(1000 / FPS), self._loop)
 
-    def _fatal(self):
+    def _fatal(self, step=""):
         """Аварийный экран вместо тихого зависания: текст + лог-файл."""
         try:
             with open(ERROR_LOG, "w", encoding="utf-8") as f:
@@ -508,7 +586,10 @@ class Game:
             cv.create_rectangle(0, 0, WIDTH, HEIGHT, fill="#1a1c2c", outline="")
             cv.create_text(WIDTH / 2, HEIGHT / 2 - 40, text=t("err_title"),
                            fill="#e43b44", font=font(20))
-            cv.create_text(WIDTH / 2, HEIGHT / 2 + 10, text=t("err_msg"),
+            msg = t("err_msg")
+            if step:
+                msg = "%s\n[%s]" % (msg, step)
+            cv.create_text(WIDTH / 2, HEIGHT / 2 + 10, text=msg,
                            fill="#f4f4f4", font=font(11), width=420)
         except Exception:
             pass
@@ -542,7 +623,29 @@ class Game:
             self.banner_t -= frame_dt
         if self.state == ST_LOAD:
             self.load_t += frame_dt
-            if self.load_t >= 2.0:
+            total = len(self._load_steps)
+            # Шаги привязаны ко времени: шаг k выполняется, когда время загрузки
+            # доходит до его отметки. Один маленький шаг за кадр — окно живо,
+            # прогресс-бар отражает реально выполненную работу и не застревает.
+            due = (self.load_done / total) * LOAD_TIME
+            if self.load_done < total and self.load_t >= due:
+                name, fn = self._load_steps[self.load_done]
+                t0 = time.perf_counter()
+                try:
+                    fn()
+                except Exception:
+                    self.running = False
+                    self._fatal(step=name)
+                    return
+                self._prof.append((name, (time.perf_counter() - t0) * 1000.0))
+                self.load_done += 1
+            step_ratio = self.load_done / total
+            time_ratio = min(1.0, self.load_t / LOAD_TIME)
+            cap = (self.load_done + 1) / total if self.load_done < total else 1.0
+            self.load_ratio = min(time_ratio, cap)
+            if step_ratio > self.load_ratio:
+                self.load_ratio = step_ratio
+            if self.load_done >= total and self.load_t >= LOAD_TIME:
                 self.set_state(ST_MENU)
         elif self.state == ST_CUT:
             self.cut_t += frame_dt
@@ -556,17 +659,16 @@ class Game:
                 acc -= DT
                 steps += 1
 
-        # Плавная стрелка спидометра
-        target = self.speed / max(1.0, self.stats.power * 1.1)
-        self.needle += (target - self.needle) * min(1.0, 6.0 * frame_dt)
+        # Плавная стрелка спидометра (до конца загрузки stats ещё None)
+        if self.stats is not None:
+            target = self.speed / max(1.0, self.stats.power * 1.1)
+            self.needle += (target - self.needle) * min(1.0, 6.0 * frame_dt)
         # Анимированный подсчёт очков
         if self.display_score < self.score:
             grow = (self.score - self.display_score) * 8.0 * frame_dt + 50.0 * frame_dt
             self.display_score = min(self.score, self.display_score + max(1, int(grow)))
 
         self.draw()
-        if self.running:
-            self.root.after(int(1000 / FPS), self._loop)
 
     # ---------------- Обновление мира ----------------
 
@@ -729,6 +831,11 @@ class Game:
         # --- Спавн сущностей ---
         self._spawn_all(track)
 
+        # --- Ушедшие назад декорации (раньше список рос весь заезд — утечка) ---
+        if self.decos and self.decos[0]["dist"] < self.dist - 250:
+            self.decos = [d for d in self.decos
+                          if d["dist"] >= self.dist - 250]
+
         # --- Трафик ---
         for e in list(self.traffic):
             e["dist"] += e["speed"] * dt
@@ -878,6 +985,7 @@ class Game:
     # ---------------- Финиш ----------------
 
     def finish(self, reason):
+        from game import campaign
         pos = player_position(self) if self.rivals else None
         coins = int(self.run_coins + self.score // 40 + self.dist // 10
                     + (RACE_REWARDS.get(pos, 25) if pos else 0))
@@ -917,6 +1025,8 @@ class Game:
     # ---------------- Отрисовка ----------------
 
     def draw(self):
+        cv = self.canvas
+        cv.begin_frame()
         self.buttons = []
         st = self.state
         if st == ST_LOAD:
@@ -943,11 +1053,11 @@ class Game:
             self.draw_game()
         elif st == ST_OVER:
             screens.draw_over(self)
-        fade_overlay(self.canvas, self.fade)
+        fade_overlay(cv, self.fade)
+        cv.end_frame()
 
     def draw_game(self):
         cv = self.canvas
-        cv.delete("all")
         sx = int(random.uniform(-1, 1) * self.shake)
         sy = int(random.uniform(-1, 1) * self.shake)
         track = self.track
