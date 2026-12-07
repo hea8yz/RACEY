@@ -16,14 +16,15 @@ from cars import CAR_IDS, get_car
 from cars.sprites import DECO, SPRITES
 from game import effects, tuning
 from game import inputs
-from game.constants import (BREAK_CHANCE, BREAK_HEALTH, BREAK_SPEED_HIT,
-                            COL_ACCENT, COL_DANGER, COL_SHADOW, COL_TEXT,
+from game.constants import (BREAK_CHANCE, BREAK_SPEED_HIT,
+                            COL_ACCENT, COL_SHADOW, COL_TEXT,
                             DAMAGE_OBSTACLE, DAMAGE_TRAFFIC, DT, FPS,
                             HEALTH_MAX, HEIGHT, INVULN_TIME, MAX_STEPS,
                             MODE_CLASSIC, MODE_RACE, MODE_TIME, NOS_ACCEL,
                             NOS_CHECKPOINT, NOS_DRAIN, NOS_LAP, NOS_MAX,
                             NOS_MIN_FILL, NOS_PICKUP, NOS_REGEN, NOS_SPEED,
-                            LOAD_TIME, PIT_TIME, PIT_ZONE, RACE_REWARDS, ST_CUT,
+                            LOAD_TIME, PIT_MAX, PIT_MIN, PIT_ZONE, RACE_REWARDS,
+                            ST_CUT,
                             ST_DIALOG, ST_GAME, ST_GARAGE, ST_KEYS, ST_LOAD,
                             ST_MENU, ST_OVER, ST_SETTINGS, ST_STORY, ST_TRACKS,
                             ST_TUNE, TA_LAP_BONUS, TA_PICKUP_BONUS,
@@ -183,7 +184,14 @@ class Game:
     def _reset_run(self):
         self.track = TRACKS[self.save.data["selected_track"]]
         self.mode = self.save.data["selected_mode"]
-        self.weather = self.track.weathers[0]
+        # Погода выбранная игроком (иначе первая для трассы) — здесь, а не в
+        # start_race: раньше _reset_run затирал выбор обратно на weathers[0].
+        wid = self.save.data["weathers"].get(self.track.id,
+                                             self.track.weathers[0])
+        self.weather = (wid if wid in self.track.weathers
+                        else self.track.weathers[0])
+        # Палитра с поправкой на погоду неизменна весь заезд — считаем один раз
+        self.pal = adjust_palette(self.track.palette, self.weather)
         self.wfx = None
         self.rivals = []
         self.traffic = []
@@ -242,6 +250,24 @@ class Game:
         self.canvas.bind("<Button-1>", self._on_click)
         self.canvas.bind("<Motion>", self._on_motion)
         self.root.protocol("WM_DELETE_WINDOW", self.quit_app)
+        # Ошибки в колбэках вне игрового цикла (события Tk) — тоже в лог и на экран,
+        # чтобы игрок никогда не оставался с чёрным/пустым окном.
+        self.root.report_callback_exception = self._on_tk_error
+
+    def _on_tk_error(self, exc, val, tb):
+        try:
+            with open(ERROR_LOG, "a", encoding="utf-8") as f:
+                f.write("".join(traceback.format_exception(exc, val, tb)))
+                f.write("\n" + "-" * 60 + "\n")
+        except OSError:
+            pass
+        try:
+            self.canvas.create_rectangle(0, HEIGHT - 56, WIDTH, HEIGHT,
+                                         fill="#1a1c2c", outline="")
+            self.canvas.create_text(WIDTH / 2, HEIGHT - 28, text=t("err_msg"),
+                                    fill="#e43b44", font=font(10), width=440)
+        except Exception:
+            pass
 
     def _on_key(self, event):
         # Захват клавиши для переназначения
@@ -322,8 +348,6 @@ class Game:
         if ctx:
             self.mode = (MODE_RACE if ctx["event"]["type"] == "race1"
                          else MODE_TIME)
-        wid = self.save.data["weathers"].get(self.track.id, self.track.weathers[0])
-        self.weather = wid if wid in self.track.weathers else self.track.weathers[0]
         self._reset_run()
         self.wfx = WeatherFX(self.weather)
         if self.mode == MODE_RACE:
@@ -905,6 +929,7 @@ class Game:
             if (self.invuln <= 0 and abs(o["dist"] - self.dist) < (stats.h / 2 + 12)
                     and abs(self.player_x - o["x"]) < (stats.w / 2 + 10)):
                 self.obstacles.remove(o)
+                speed_before = self.speed
                 self.hits += 1
                 self.health -= DAMAGE_OBSTACLE
                 self.invuln = INVULN_TIME
@@ -912,32 +937,35 @@ class Game:
                 self.speed *= 0.75
                 self.shake = 6.0
                 spawn_sparks(self, self.player_x, PLAYER_CY, 8)
-                self._maybe_break(0.0)
+                self._maybe_break(speed_before)
                 if self.health <= 0:
                     self.finish("wreck")
                     return
 
-        # --- Вход в пит-зону ---
+        # --- Вход в пит-зону: время ремонта зависит от тяжести повреждений ---
         if track.laps and self.broken:
             in_zone = (self.dist % track.lap_len) > track.lap_len - PIT_ZONE
             if in_zone:
                 self.pitting = True
-                self.pit_t = PIT_TIME
+                severity = (HEALTH_MAX - self.health) / HEALTH_MAX
+                self.pit_t = min(PIT_MAX, PIT_MIN + (PIT_MAX - PIT_MIN) * severity)
                 self.banner = t("pit_enter")
                 self.banner_t = 1.6
 
     def _maybe_break(self, speed_before):
-        """Шанс поломки после сильного удара."""
+        """Поломка ТОЛЬКО от сильного удара на скорости выше порога.
+        Слабые касания и низкое здоровье машину больше не ломают."""
         if self.broken or self.pitting:
             return
-        strong = speed_before >= BREAK_SPEED_HIT
-        weak = self.health < BREAK_HEALTH
-        if (strong or weak) and random.random() < BREAK_CHANCE:
+        if speed_before < BREAK_SPEED_HIT:
+            return
+        if random.random() < BREAK_CHANCE:
             self.broken = random.choice(("radiator", "suspension"))
             self.banner = t("broken_radiator" if self.broken == "radiator"
                             else "broken_suspension")
             self.banner_t = 2.0
             self.shake = max(self.shake, 12.0)
+            spawn_sparks(self, self.player_x, PLAYER_CY, 24)
 
     def _spawn_all(self, track):
         horizon = self.dist + HEIGHT + 200
@@ -1062,7 +1090,7 @@ class Game:
         sy = int(random.uniform(-1, 1) * self.shake)
         track = self.track
         stats = self.stats
-        pal = adjust_palette(track.palette, self.weather)
+        pal = self.pal
 
         # Дорога полосами (чередование газона + покрытие + разметка + погода)
         for y in range(-24, HEIGHT + 24, 24):
@@ -1130,6 +1158,13 @@ class Game:
                     track.width_at(d["dist"]) / 2 + d["off"]) + sx
                 draw_deco(cv, x, y, DECO[d["kind"]], 3)
 
+        # Следы шин — строго под всеми объектами
+        effects.draw_skids(self)
+
+        # Нижний слой погоды: тонировка и конус фар (не глушит машины)
+        if self.wfx:
+            self.wfx.draw_under(cv, self.player_x + sx, PLAYER_CY + sy)
+
         # Бонусы
         for p in self.pickups:
             y = HEIGHT - (p["dist"] - self.dist) + sy
@@ -1152,49 +1187,56 @@ class Game:
                     cv.create_rectangle(x - 5, y - 2, x + 5, y + 2,
                                         fill="#f4f4f4", outline="")
 
-        # Препятствия
+        # Препятствия, трафик, соперники и игрок — единый проход псевдо-глубины:
+        # чем выше элемент на экране (дальше по дистанции), тем раньше рисуется.
+        ents = []
         for o in self.obstacles:
             y = HEIGHT - (o["dist"] - self.dist) + sy
             if -20 < y < HEIGHT + 20:
-                x = o["x"] + sx
+                ents.append((y, "o", o))
+        for e in self.traffic:
+            y = HEIGHT - (e["dist"] - self.dist) + sy
+            if -40 < y < HEIGHT + 40:
+                ents.append((y, "t", e))
+        for r in self.rivals:
+            y = HEIGHT - (r.dist - self.dist) + sy
+            if -40 < y < HEIGHT + 40:
+                ents.append((y, "r", r))
+        blink = self.invuln > 0 and int(self.ui_time * 10) % 2 == 0
+        if not blink:
+            ents.append((PLAYER_CY + sy, "p", None))
+        ents.sort(key=lambda it: it[0])
+        for y, kind, obj in ents:
+            if kind == "o":
+                x = obj["x"] + sx
                 cv.create_rectangle(x - 12, y - 8, x + 12, y + 8,
                                     fill="#feae34", outline="#20223a")
                 cv.create_rectangle(x - 8, y - 4, x - 2, y + 4,
                                     fill="#20223a", outline="")
                 cv.create_rectangle(x + 2, y - 4, x + 8, y + 4,
                                     fill="#20223a", outline="")
-
-        # Трафик
-        for e in self.traffic:
-            y = HEIGHT - (e["dist"] - self.dist) + sy
-            if -40 < y < HEIGHT + 40:
-                draw_sprite(cv, e["x"] + sx, y, SPRITES[e["sprite"]], 3, e["color"])
-
-        # Соперники
-        for r in self.rivals:
-            y = HEIGHT - (r.dist - self.dist) + sy
-            if -40 < y < HEIGHT + 40:
-                cv.create_oval(r.x + sx - r.w / 2, y - 4, r.x + sx + r.w / 2, y + 4,
+            elif kind == "t":
+                draw_sprite(cv, obj["x"] + sx, y, SPRITES[obj["sprite"]], 3,
+                            obj["color"])
+            elif kind == "r":
+                cv.create_oval(obj.x + sx - obj.w / 2, y - 4,
+                               obj.x + sx + obj.w / 2, y + 4,
                                fill=COL_SHADOW, outline="")
-                draw_sprite(cv, r.x + sx, y, r.car.sprite, 3, r.color,
+                draw_sprite(cv, obj.x + sx, y, obj.car.sprite, 3, obj.color,
                             stripe=True)
+            else:
+                px = self.player_x + sx
+                cv.create_oval(px - stats.w / 2, PLAYER_CY + sy + 10,
+                               px + stats.w / 2, PLAYER_CY + sy + 18,
+                               fill=COL_SHADOW, outline="")
+                draw_sprite(cv, px, PLAYER_CY + sy, self.car.sprite, 3,
+                            self.car.color, stripe=self.car.stripe)
+                if self.weather == "night":
+                    # Контур-подсветка: игрок читается на любой тёмной палитре
+                    cv.create_oval(px - stats.w / 2 - 3, PLAYER_CY + sy - stats.h - 2,
+                                   px + stats.w / 2 + 3, PLAYER_CY + sy + 4,
+                                   outline="#ffe9a8", width=2)
 
-        # Игрок (мигает при неуязвимости)
-        blink = self.invuln > 0 and int(self.ui_time * 10) % 2 == 0
-        if not blink:
-            cv.create_oval(self.player_x + sx - stats.w / 2, PLAYER_CY + sy + 10,
-                           self.player_x + sx + stats.w / 2, PLAYER_CY + sy + 18,
-                           fill=COL_SHADOW, outline="")
-            draw_sprite(cv, self.player_x + sx, PLAYER_CY + sy, self.car.sprite, 3,
-                        self.car.color, stripe=self.car.stripe)
-
-        # Свет фар ночью
-        if self.weather == "night":
-            cv.create_polygon(self.player_x + sx - 14, PLAYER_CY + sy - 20,
-                              self.player_x + sx - 60, PLAYER_CY + sy - 190,
-                              self.player_x + sx + 60, PLAYER_CY + sy - 190,
-                              self.player_x + sx + 14, PLAYER_CY + sy - 20,
-                              fill="#ffe9a8", outline="", stipple="gray25")
         # Линии скорости NOS
         if self.nos_active:
             for i in range(6):
@@ -1204,11 +1246,12 @@ class Game:
                 cv.create_rectangle(lx, ly, lx + lw, ly + 3,
                                     fill="#2ce8f5", outline="")
 
+        # Частицы поверх машин: искры и пыль читаются как источник события
         effects.draw_particles(self, sy, sx)
-        effects.draw_skids(self)
         if self.wfx:
             self.wfx.draw(cv, self.player_x + sx, PLAYER_CY + sy)
 
+        # HUD — самый верхний слой, ничто его не перекрывает
         screens.draw_hud(self)
 
         # Баннер события

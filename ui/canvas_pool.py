@@ -41,6 +41,9 @@ _OPTS_BY_KIND = {
 # элементы каждый кадр. Верхний предел пула = cursor кадра + SLACK.
 _POOL_SLACK = 48
 
+# Может отсутствовать в тестовых заглушках tkinter.
+_TAG_RAISE = getattr(tk.Canvas, "tag_raise", None)
+
 
 class PoolCanvas(tk.Canvas):
     """Canvas с переиспользованием элементов между кадрами."""
@@ -49,6 +52,15 @@ class PoolCanvas(tk.Canvas):
         tk.Canvas.__init__(self, *args, **kwargs)
         self._pools = {k: [] for k in _KINDS}
         self._cursors = {k: 0 for k in _KINDS}
+        self._last_counts = {k: 0 for k in _KINDS}
+        self._dirty = False
+        # z-order элемента фиксирован в момент создания. Когда последовательность
+        # отрисовки меняется (частицы, смена экрана), переиспользованный слот
+        # получает чужую глубину: текст HUD оказывается ПОД панелью, тексты меню —
+        # под фоном. _shifted включает tag_raise для переиспользуемых элементов:
+        # последовательные подъёмы в порядке отрисовки восстанавливают
+        # живописный (painter's) порядок для всех типов элементов.
+        self._shifted = False
 
     # ---------------- Управление кадрами ----------------
 
@@ -59,10 +71,16 @@ class PoolCanvas(tk.Canvas):
 
     def end_frame(self):
         """Конец кадра: невидимые элементы скрываются, пул подрезается до
-        cursor + _POOL_SLACK — на Canvas фактически остаётся только видимое."""
+        cursor + _POOL_SLACK — на Canvas фактически остаётся только видимое.
+        Здесь же фиксируем, изменилась ли раскладка кадра (для z-order)."""
+        counts_changed = self._dirty
+        self._dirty = False
         for k in _KINDS:
             pool = self._pools[k]
             cur = self._cursors[k]
+            if cur != self._last_counts[k]:
+                counts_changed = True
+                self._last_counts[k] = cur
             if cur < len(pool):
                 for item in pool[cur:]:
                     try:
@@ -77,6 +95,7 @@ class PoolCanvas(tk.Canvas):
                         except tk.TclError:
                             pass
                     del pool[limit:]
+        self._shifted = counts_changed
 
     def _take(self, kind):
         """Возвращает (item_id, создан_ли_новый) для переиспользования."""
@@ -85,6 +104,7 @@ class PoolCanvas(tk.Canvas):
         if cur < len(pool):
             self._cursors[kind] = cur + 1
             return pool[cur], False
+        self._dirty = True
         item = tk.Canvas.create_rectangle(self, -10, -10, -9, -9, outline="")
         if kind != "rect":
             # Заготовку делали прямоугольником — заменяем элементом нужного типа.
@@ -130,6 +150,11 @@ class PoolCanvas(tk.Canvas):
                 tk.Canvas.itemconfigure(self, item, **clean)
             except tk.TclError:
                 pass
+        if not fresh and self._shifted and _TAG_RAISE is not None:
+            try:
+                _TAG_RAISE(self, item)
+            except tk.TclError:
+                pass
         return item
 
     # ---------------- Переопределённые create_* ----------------
@@ -161,6 +186,8 @@ class PoolCanvas(tk.Canvas):
             for k in _KINDS:
                 self._pools[k] = []
                 self._cursors[k] = 0
+                self._last_counts[k] = 0
+            self._dirty = False
             return
         tk.Canvas.delete(self, tag_or_id)
 
