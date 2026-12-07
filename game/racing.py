@@ -1,12 +1,16 @@
-"""ИИ-соперники и подсчёт позиций для режима «Гонка»."""
+"""
+ИИ-соперники и подсчёт позиций для режимов «Гонка» и кампании."""
 
 import random
 
 from cars import get_car
+from game import story
+from game.localize import t
 from game.utils import clamp
 
 RIVAL_NAMES = ["ВОЛКОВ", "ШТУРМ", "ГРОМ", "БЛИК", "ТЕНЬ"]
 RIVAL_COLORS = ["#b55088", "#feae34", "#57cc99", "#4e6e8e", "#a8e05f"]
+RIVAL_CARS = ["golf", "camry", "mustang", "civic", "supra"]
 
 
 class Rival:
@@ -42,9 +46,17 @@ def make_rivals(g):
     for i, name in enumerate(RIVAL_NAMES):
         rivals.append(Rival(
             name, RIVAL_COLORS[i], 120.0 + i * 40.0,
-            start_speed, skills[i],
-            random.choice(["pico", "vektor", "golden", "bulldog", "kvarts"])))
+            start_speed, skills[i], RIVAL_CARS[i]))
     return rivals
+
+
+def make_campaign_rival(g, rid):
+    """Один соперник-персонаж кампании с его машиной и манерой езды."""
+    spec = story.rival(rid)
+    r = Rival(t(spec["name_key"]), spec["color"], 140.0,
+              g.track.base_speed + 30.0, spec["skill"], spec["car"])
+    r.rival_id = rid
+    return r
 
 
 def update_rivals(g, dt, ts_scale):
@@ -74,14 +86,14 @@ def update_rivals(g, dt, ts_scale):
 def standings(g):
     """Список (дистанция, имя, цвет, это_игрок) по убыванию прогресса."""
     rows = [(r.dist, r.name, r.color, False) for r in g.rivals]
-    rows.append((g.dist, "ВЫ", g.car.color, True))
-    rows.sort(key=lambda t: -t[0])
+    rows.append((g.dist, t("you"), g.car.color, True))
+    rows.sort(key=lambda t_: -t_[0])
     return rows
 
 
 def player_position(g):
-    pos = 1
-    for r in g.rivals:
-        if r.dist > g.dist:
-            pos += 1
-    return pos
+    rows = standings(g)
+    for i, row in enumerate(rows):
+        if row[3]:
+            return i + 1
+    return len(rows)

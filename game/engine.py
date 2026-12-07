@@ -1,37 +1,56 @@
 """
-Движок игры RACEY: игровой цикл с фиксированным шагом, ввод, физика,
-трасса, трафик, погода, урон, режим «Гонка» и переходы между экранами.
+Движок игры RACEY v2.0: игровой цикл с фиксированным шагом, ввод, физика,
+трасса, трафик, погода, урон, NOS, поломки, пит-стоп, кампания и переходы
+между экранами.
+
+Главный фикс v2.0: Game.__init__ завершается вызовом self.run() — раньше
+игровой цикл никто не запускал, и игрок видел только чёрный экран.
 """
 
+import os
 import random
 import time
 import tkinter as tk
+import traceback
 
 from cars import CAR_IDS, get_car
 from cars.sprites import DECO, SPRITES
-from game import effects
-from ui import screens
-from game.constants import (COL_ACCENT, COL_SHADOW, COL_TEXT,
+from game import campaign, effects, story, tuning
+from game import inputs
+from game.constants import (BREAK_CHANCE, BREAK_HEALTH, BREAK_SPEED_HIT,
+                            COL_ACCENT, COL_DANGER, COL_SHADOW, COL_TEXT,
                             DAMAGE_OBSTACLE, DAMAGE_TRAFFIC, DT, FPS,
-                            HEALTH_MAX, HEIGHT, INVULN_TIME, KEYMAP, MAX_STEPS,
-                            MODE_CLASSIC, MODE_RACE, MODE_TIME, RACE_LAPS,
-                            RACE_REWARDS, ST_GAME, ST_GARAGE, ST_LOAD, ST_MENU,
-                            ST_OVER, ST_SETTINGS, ST_TRACKS, TA_LAP_BONUS,
-                            TA_PICKUP_BONUS, TA_START_TIME, WIDTH)
-from game.effects import (add_skid, spawn_coin_fly, spawn_dust, spawn_sparkle,
-                          spawn_sparks, update_particles, update_skids)
-from game.racing import (make_rivals, player_position, standings,
-                         update_rivals)
+                            HEALTH_MAX, HEIGHT, INVULN_TIME, MAX_STEPS,
+                            MODE_CLASSIC, MODE_RACE, MODE_TIME, NOS_ACCEL,
+                            NOS_CHECKPOINT, NOS_DRAIN, NOS_LAP, NOS_MAX,
+                            NOS_MIN_FILL, NOS_PICKUP, NOS_REGEN, NOS_SPEED,
+                            PIT_TIME, PIT_ZONE, RACE_REWARDS, ST_CUT,
+                            ST_DIALOG, ST_GAME, ST_GARAGE, ST_KEYS, ST_LOAD,
+                            ST_MENU, ST_OVER, ST_SETTINGS, ST_STORY, ST_TRACKS,
+                            ST_TUNE, TA_LAP_BONUS, TA_PICKUP_BONUS,
+                            TA_START_TIME, WIDTH, font)
+from game.effects import (add_skid, spawn_coin_fly, spawn_dust, spawn_flame,
+                          spawn_smoke, spawn_sparkle, spawn_sparks,
+                          update_particles, update_skids)
+from game.localize import set_lang, t
+from game.racing import (make_campaign_rival, make_rivals, player_position,
+                         standings, update_rivals)
 from game.utils import clamp
 from saves import SaveManager
 from shop import shop_action
 from tracks import CIRCUITS, TRACKS, WeatherFX, adjust_palette, weather_grip
+from ui import cutscene, screens
+from ui import story as story_screen
+from ui import tune as tune_screen
 from ui.widgets import draw_deco, draw_sprite, fade_overlay, txt
 
 CHECKPOINT_GAP = 1000.0
 CHECKPOINT_TIME = 5.0
 CHECKPOINT_SCORE = 50
 PLAYER_CY = HEIGHT - 130
+TRACK_INDEX = {tr.id: i for i, tr in enumerate(TRACKS)}
+ERROR_LOG = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                         "racey_error.log")
 
 
 class Game:
@@ -43,6 +62,7 @@ class Game:
                                 bg="#1a1c2c", highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
         self.save = SaveManager()
+        set_lang(self.save.data.get("lang") or "ru")
         self._now = time.time
         self._last = self._now()
         self.running = True
@@ -68,9 +88,32 @@ class Game:
         self.buy_fx = 0.0
         self.gar_banner = ""
         self.gar_banner_t = 0.0
+        self.tune_banner = ""
+        self.tune_banner_t = 0.0
+        self.tune_ok = True
+        self.mig_banner_t = 4.0 if self.save.data.get("migrated_from") else 0.0
+
+        # --- Кампания / катсцены / диалоги ---
+        self.campaign_ctx = None
+        self.cut_lines = []
+        self.cut_i = 0
+        self.cut_t = 0.0
+        self.cut_phase = "pre"
+        self.dlg_seq = []
+        self.dlg_i = 0
+        self.dlg_t = 0.0
+        self.dlg_phase = "pre"
+        self.dlg_rival_spec = story.HERO_PORTRAIT if hasattr(story, "HERO_PORTRAIT") \
+            else {"skin": "#e8b08a", "hair": "#2a2a35",
+                  "shirt": "#2f5fd0", "acc": "#f4f4f4"}
+        self.dlg_rival_name = ""
+        self.story_sel = campaign.prog(self.save)["ch"]
+        self.capture_action = None
 
         self._reset_run()
         self._bind()
+        # --- ФИКС ЧЁРНОГО ЭКРАНА: запускаем игровой цикл ---
+        self.run()
 
     # ---------------- Инициализация заезда ----------------
 
@@ -107,6 +150,16 @@ class Game:
         self.next_deco_d = 40.0
         self.next_checkpoint_d = CHECKPOINT_GAP
         self.bump_cd = 0.0
+        # --- v2.0: прокачка, NOS, поломки, пит-стоп, чистая езда ---
+        self.stats = tuning.eff_car(
+            self.car, tuning.get_upgrades(self.save, self.car.id))
+        self.nos = NOS_MAX if self.car.nos else 0.0
+        self.nos_active = False
+        self.broken = None
+        self.pitting = False
+        self.pit_t = 0.0
+        self.hits = 0
+        self.smoke_t = 0.0
 
     def set_state(self, state):
         self.state = state
@@ -114,6 +167,8 @@ class Game:
         self.fade = 1.0
         if state == ST_GARAGE:
             self.stat_fill = 0.0
+        if state != ST_KEYS:
+            self.capture_action = None
 
     # ---------------- Ввод ----------------
 
@@ -125,32 +180,51 @@ class Game:
         self.root.protocol("WM_DELETE_WINDOW", self.quit_app)
 
     def _on_key(self, event):
-        k = event.keysym.lower()
-        if k == "space":
-            self.keys.add("space")
+        # Захват клавиши для переназначения
+        if self.capture_action:
+            if event.keysym == "Escape":
+                self.capture_action = None
+                return
+            inputs.set_bind(self.save, self.capture_action, event)
+            self.capture_action = None
+            self.banner = t("key_saved")
+            self.banner_t = 1.0
             return
-        act = KEYMAP.get(k)
+        k = event.keysym.lower()
+        act = inputs.event_action(event, self.save.data["binds"])
         if act:
             self.keys.add(act)
+        if k == "space":
+            self.keys.add("space")
         if k in ("escape", "p"):
             if self.state == ST_GAME:
                 self.paused = not self.paused
                 self.buttons = []
+            elif self.state == ST_CUT:
+                self.cut_advance()
+            elif self.state == ST_DIALOG:
+                self.dlg_advance()
             elif self.state in (ST_GARAGE, ST_TRACKS, ST_SETTINGS, ST_OVER):
+                self.go_menu()
+            elif self.state == ST_TUNE:
+                self.set_state(ST_GARAGE)
+            elif self.state == ST_KEYS:
+                self.set_state(ST_SETTINGS)
+            elif self.state == ST_STORY:
                 self.go_menu()
         if k == "return" and self.state == ST_MENU:
             self.start_race()
         if self.state == ST_GARAGE:
-            if k == "left":
+            if act == "left":
                 self.change_car(-1)
-            elif k == "right":
+            elif act == "right":
                 self.change_car(1)
 
     def _on_key_release(self, event):
         k = event.keysym.lower()
         if k == "space":
             self.keys.discard("space")
-        act = KEYMAP.get(k)
+        act = inputs.event_action(event, self.save.data["binds"])
         if act:
             self.keys.discard(act)
 
@@ -159,6 +233,10 @@ class Game:
             if x <= event.x <= x + w and y <= event.y <= y + h:
                 cb()
                 return
+        if self.state == ST_CUT:
+            self.cut_advance()
+        elif self.state == ST_DIALOG:
+            self.dlg_advance()
 
     def _on_motion(self, event):
         self.mouse = (event.x, event.y)
@@ -169,6 +247,7 @@ class Game:
     # ---------------- Действия кнопок ----------------
 
     def start_race(self):
+        ctx = self.campaign_ctx
         self.car = get_car(self.save.data["selected_car"])
         self.track = TRACKS[self.save.data["selected_track"]]
         self.mode = self.save.data["selected_mode"]
@@ -176,12 +255,18 @@ class Game:
             self.track = CIRCUITS[0]
             self.save.data["selected_track"] = TRACKS.index(self.track)
             self.save.save()
+        if ctx:
+            self.mode = (MODE_RACE if ctx["event"]["type"] == "race1"
+                         else MODE_TIME)
         wid = self.save.data["weathers"].get(self.track.id, self.track.weathers[0])
         self.weather = wid if wid in self.track.weathers else self.track.weathers[0]
         self._reset_run()
         self.wfx = WeatherFX(self.weather)
         if self.mode == MODE_RACE:
-            self.rivals = make_rivals(self)
+            if ctx and ctx["event"]["type"] == "race1":
+                self.rivals = [make_campaign_rival(self, ctx["event"]["rival"])]
+            else:
+                self.rivals = make_rivals(self)
         self.countdown = 3.0
         self.paused = False
         self.set_state(ST_GAME)
@@ -196,17 +281,36 @@ class Game:
         res = shop_action(self.save, self.shop_index)
         if res == "bought":
             self.buy_fx = 1.1
-            self.gar_banner = "КУПЛЕНО!"
+            self.gar_banner = t("bought")
             self.gar_banner_t = 1.4
             for _ in range(12):
                 spawn_sparkle(self, 240, 380)
             spawn_coin_fly(self, 240, 380, 400, 30, 10)
         elif res == "selected":
-            self.gar_banner = "ВЫБРАНО"
+            self.gar_banner = t("selected_car")
             self.gar_banner_t = 1.0
         elif res == "poor":
-            self.gar_banner = "НЕ ХВАТАЕТ МОНЕТ"
+            self.gar_banner = t("not_enough")
             self.gar_banner_t = 1.4
+
+    def tune_part(self, part):
+        car = get_car(CAR_IDS[self.shop_index])
+        res = tuning.apply_tune(self.save, car.id, part)
+        if res == "bought":
+            self.tune_banner = t("tuned")
+            self.tune_ok = True
+            self.tune_banner_t = 1.4
+            self.stats = tuning.eff_car(car, tuning.get_upgrades(self.save, car.id))
+            for _ in range(10):
+                spawn_sparkle(self, 240, 380)
+        elif res == "poor":
+            self.tune_banner = t("not_enough")
+            self.tune_ok = False
+            self.tune_banner_t = 1.4
+        elif res == "need_tpl":
+            self.tune_banner = t("need_tpl")
+            self.tune_ok = False
+            self.tune_banner_t = 1.4
 
     def set_mode(self, mode):
         self.save.data["selected_mode"] = mode
@@ -237,12 +341,136 @@ class Game:
         self.save.data["sensitivity"] = round(sens, 2)
         self.save.save()
 
+    def set_lang_click(self, lang):
+        self.save.data["lang"] = lang
+        self.save.save()
+        set_lang(lang)
+
+    def start_capture(self, action):
+        self.capture_action = action
+
+    def reset_keys(self):
+        inputs.reset_binds(self.save)
+
+    # ---------------- Кампания ----------------
+
+    def open_campaign(self):
+        self.story_sel = campaign.prog(self.save)["ch"]
+        self.set_state(ST_STORY)
+
+    def select_chapter(self, index):
+        self.story_sel = index
+
+    def launch_campaign_event(self, ci, ei, skip_cut=False):
+        ev = story.event(ci, ei)
+        ti = TRACK_INDEX.get(ev["track"])
+        if ti is None:
+            return
+        self.save.data["selected_track"] = ti
+        self.save.data["selected_mode"] = (MODE_RACE if ev["type"] == "race1"
+                                           else MODE_TIME)
+        self.save.save()
+        self.campaign_ctx = {"ch": ci, "ev": ei, "event": ev}
+        rival = story.rival(ev.get("rival") or story.CHAPTERS[ci]["rival"])
+        self.dlg_rival_spec = rival["portrait"]
+        self.dlg_rival_name = t(rival["name_key"])
+        if not skip_cut and ev.get("cut"):
+            self._open_cut(ev["cut"], "pre")
+        else:
+            self._open_pre_dialog()
+
+    def _open_cut(self, lines, phase):
+        self.cut_lines = list(lines)
+        self.cut_i = 0
+        self.cut_t = 0.0
+        self.cut_phase = phase
+        self.set_state(ST_CUT)
+
+    def cut_advance(self):
+        full = t(self.cut_lines[self.cut_i]) if self.cut_i < len(self.cut_lines) else ""
+        if len(full[:int(self.cut_t * 40)]) < len(full):
+            self.cut_t = 99.0
+            return
+        self.cut_i += 1
+        self.cut_t = 0.0
+        if self.cut_i >= len(self.cut_lines):
+            self._cut_done()
+
+    def _cut_done(self):
+        if self.cut_phase == "pre":
+            self._open_pre_dialog()
+        else:
+            self.campaign_ctx = None
+            self.set_state(ST_STORY)
+
+    def _open_pre_dialog(self):
+        ev = self.campaign_ctx["event"]
+        self.dlg_seq = list(ev.get("pre") or [])
+        self.dlg_phase = "pre"
+        if not self.dlg_seq:
+            self._do_start_race()
+        else:
+            self.dlg_i = 0
+            self.dlg_t = 0.0
+            self.set_state(ST_DIALOG)
+
+    def dlg_advance(self):
+        if self.dlg_i >= len(self.dlg_seq):
+            return
+        key = self.dlg_seq[self.dlg_i][1]
+        if len(t(key)[:int(self.dlg_t * 40)]) < len(t(key)):
+            self.dlg_t = 99.0
+            return
+        self.dlg_i += 1
+        self.dlg_t = 0.0
+        if self.dlg_i >= len(self.dlg_seq):
+            if self.dlg_phase == "pre":
+                self._do_start_race()
+            else:
+                self._campaign_after_post()
+
+    def _do_start_race(self):
+        self.start_race()
+
+    def campaign_next(self):
+        ctx = self.campaign_ctx
+        if not ctx:
+            self.set_state(ST_STORY)
+            return
+        ev = ctx["event"]
+        if ev.get("post"):
+            self.dlg_seq = list(ev["post"])
+            self.dlg_phase = "post"
+            self.dlg_i = 0
+            self.dlg_t = 0.0
+            self.set_state(ST_DIALOG)
+        else:
+            self._campaign_after_post()
+
+    def _campaign_after_post(self):
+        ev = self.campaign_ctx["event"] if self.campaign_ctx else None
+        if ev and ev.get("cut_end"):
+            lines = list(ev["cut_end"])
+            self.campaign_ctx = None
+            self._open_cut(lines, "end")
+        else:
+            self.campaign_ctx = None
+            self.set_state(ST_STORY)
+
+    def retry_event(self):
+        ctx = self.campaign_ctx
+        if not ctx:
+            self.start_race()
+            return
+        self.launch_campaign_event(ctx["ch"], ctx["ev"], skip_cut=True)
+
     def resume_game(self):
         self.paused = False
         self.buttons = []
 
     def go_menu(self):
         self.paused = False
+        self.campaign_ctx = None
         self.set_state(ST_MENU)
 
     def quit_app(self):
@@ -258,6 +486,34 @@ class Game:
     def _loop(self):
         if not self.running:
             return
+        try:
+            self._tick()
+        except Exception:
+            self.running = False
+            self._fatal()
+            return
+        if self.running:
+            self.root.after(int(1000 / FPS), self._loop)
+
+    def _fatal(self):
+        """Аварийный экран вместо тихого зависания: текст + лог-файл."""
+        try:
+            with open(ERROR_LOG, "w", encoding="utf-8") as f:
+                f.write(traceback.format_exc())
+        except OSError:
+            pass
+        cv = self.canvas
+        try:
+            cv.delete("all")
+            cv.create_rectangle(0, 0, WIDTH, HEIGHT, fill="#1a1c2c", outline="")
+            cv.create_text(WIDTH / 2, HEIGHT / 2 - 40, text=t("err_title"),
+                           fill="#e43b44", font=font(20))
+            cv.create_text(WIDTH / 2, HEIGHT / 2 + 10, text=t("err_msg"),
+                           fill="#f4f4f4", font=font(11), width=420)
+        except Exception:
+            pass
+
+    def _tick(self):
         now = self._now()
         frame_dt = clamp(now - self._last, 0.0, 0.25)
         self._last = now
@@ -267,7 +523,8 @@ class Game:
 
         update_particles(self, frame_dt)
         update_skids(self, frame_dt)
-        if self.state in (ST_LOAD, ST_MENU, ST_GARAGE, ST_TRACKS, ST_SETTINGS):
+        if self.state in (ST_LOAD, ST_MENU, ST_GARAGE, ST_TRACKS, ST_SETTINGS,
+                          ST_STORY, ST_TUNE, ST_KEYS):
             self.menu_dist += frame_dt * 140.0
             self.gar_off *= max(0.0, 1.0 - 6.0 * frame_dt)
             self.stat_fill = min(1.0, self.stat_fill + 2.0 * frame_dt)
@@ -277,12 +534,20 @@ class Game:
                     effects.spawn_sparkle(self, 240, 380)
         if self.gar_banner_t > 0.0:
             self.gar_banner_t -= frame_dt
+        if self.tune_banner_t > 0.0:
+            self.tune_banner_t -= frame_dt
+        if self.mig_banner_t > 0.0:
+            self.mig_banner_t -= frame_dt
         if self.banner_t > 0.0:
             self.banner_t -= frame_dt
         if self.state == ST_LOAD:
             self.load_t += frame_dt
             if self.load_t >= 2.0:
                 self.set_state(ST_MENU)
+        elif self.state == ST_CUT:
+            self.cut_t += frame_dt
+        elif self.state == ST_DIALOG:
+            self.dlg_t += frame_dt
         elif self.state == ST_GAME:
             acc = frame_dt
             steps = 0
@@ -292,7 +557,7 @@ class Game:
                 steps += 1
 
         # Плавная стрелка спидометра
-        target = self.speed / max(1.0, self.car.power * 1.1)
+        target = self.speed / max(1.0, self.stats.power * 1.1)
         self.needle += (target - self.needle) * min(1.0, 6.0 * frame_dt)
         # Анимированный подсчёт очков
         if self.display_score < self.score:
@@ -300,7 +565,8 @@ class Game:
             self.display_score = min(self.score, self.display_score + max(1, int(grow)))
 
         self.draw()
-        self.root.after(int(1000 / FPS), self._loop)
+        if self.running:
+            self.root.after(int(1000 / FPS), self._loop)
 
     # ---------------- Обновление мира ----------------
 
@@ -315,29 +581,67 @@ class Game:
             return
 
         track = self.track
-        car = self.car
+        stats = self.stats
         w_grip = weather_grip(self.weather)
         sens = self.save.data["sensitivity"]
+        stars = track.stars_for(stats.cls)
+        grip_f, power_f = tracks_suit(stars)
 
-        # --- Скорость ---
-        cruise = min(car.power, track.base_speed + min(160.0, self.dist * 0.004))
+        # --- Пит-стоп: ремонт на следующем круге ---
+        if self.pitting:
+            self.pit_t -= dt
+            self.speed = max(0.0, self.speed - 400.0 * dt)
+            self.dist += self.speed * dt
+            half = track.width_at(self.dist) / 2
+            pit_x = track.center_x(self.dist) + half - 40
+            self.player_x += (pit_x - self.player_x) * min(1.0, 3.0 * dt)
+            if self.pit_t <= 0:
+                self.pitting = False
+                self.broken = None
+                self.health = min(HEALTH_MAX, self.health + 20)
+                self.invuln = 1.0
+                self.banner = t("pit_done")
+                self.banner_t = 1.6
+            return
+
+        # --- Скорость: прокачка + пригодность класса + NOS ---
+        power_eff = stats.power * power_f
+        if self.broken == "radiator":
+            power_eff *= 0.72
+        cruise = min(power_eff, track.base_speed + min(160.0, self.dist * 0.004))
+        self.nos_active = bool(
+            "nos" in self.keys and self.car.nos
+            and self.nos >= NOS_MIN_FILL and self.speed > 10.0)
+        if self.nos_active:
+            self.nos = max(0.0, self.nos - NOS_DRAIN * dt)
+            if self.nos <= 0.0:
+                self.nos_active = False
         target = cruise
+        accel_eff = stats.accel
         if "space" in self.keys:
-            target = car.power * 1.08
+            target = power_eff * 1.08
         elif "up" in self.keys:
-            target = min(car.power, cruise + 40.0)
+            target = min(power_eff, cruise + 40.0)
+        if self.nos_active:
+            target = min(power_eff * NOS_SPEED, target * NOS_SPEED)
+            accel_eff *= NOS_ACCEL
+            self.shake = max(self.shake, 2.0)
         if "down" in self.keys:
-            self.speed = max(0.0, self.speed - car.brake * dt)
+            self.speed = max(0.0, self.speed - stats.brake * dt)
         elif self.speed < target:
-            self.speed = min(target, self.speed + car.accel * dt)
+            self.speed = min(target, self.speed + accel_eff * dt)
         else:
-            self.speed = max(target, self.speed - car.accel * 0.6 * dt)
+            self.speed = max(target, self.speed - accel_eff * 0.6 * dt)
 
         prev_dist = self.dist
         self.dist += self.speed * dt
 
-        # --- Руль: чувствительность + скольжение по погоде ---
-        grip_steer = 0.55 + 0.45 * w_grip * track.grip
+        # --- Руль: чувствительность + погода + покрытие + класс + поломка ---
+        grip_steer = 0.55 + 0.45 * w_grip * track.grip * grip_f
+        handling_eff = stats.handling
+        if self.broken == "suspension":
+            grip_steer *= 0.7
+            handling_eff *= 0.7
         dx = 0.0
         if "left" in self.keys:
             dx -= 1.0
@@ -346,11 +650,9 @@ class Game:
         center = track.center_x(self.dist)
         if dx:
             speed_k = 0.5 + 0.5 * min(1.0, self.speed / 200.0)
-            self.player_x += dx * car.handling * sens * grip_steer * speed_k * dt
-        # Дорога уводит машину: держаться нужно рулём
+            self.player_x += dx * handling_eff * sens * grip_steer * speed_k * dt
         road_dx = center - track.center_x(prev_dist)
         self.player_x += road_dx * 0.55
-        # Помощь водителю: без руления машина мягко возвращается на дорогу
         if dx == 0.0:
             self.player_x += (center - self.player_x) * min(1.0, 1.5 * dt)
 
@@ -367,6 +669,19 @@ class Game:
             self.mult = min(3.0, self.mult + 0.08 * dt)
         self.player_x = clamp(self.player_x, 16, WIDTH - 16)
 
+        # --- NOS: реген за чистую езду + пламя выхлопа ---
+        if self.car.nos and not self.nos_active and not offroad:
+            self.nos = min(NOS_MAX, self.nos + NOS_REGEN * dt)
+        if self.nos_active and int(self.ui_time * 30) % 2 == 0:
+            spawn_flame(self, self.player_x, PLAYER_CY + 16)
+
+        # --- Дым поломки ---
+        if self.broken:
+            self.smoke_t += dt
+            if self.smoke_t > 0.12:
+                self.smoke_t = 0.0
+                spawn_smoke(self, self.player_x, PLAYER_CY - 22)
+
         self.score += self.speed * dt * 0.06 * self.mult
         if self.invuln > 0:
             self.invuln -= dt
@@ -377,14 +692,15 @@ class Game:
         if self.wfx and self.weather == "rain" and random.random() < 0.04:
             add_skid(self, self.player_x, self.dist)
 
-        # --- Круги и финиш ---
+        # --- Круги, чекпоинты и финиш ---
         if track.laps:
             new_lap = int(self.dist // track.lap_len)
             if new_lap > self.lap:
                 self.lap = new_lap
-                self.banner = "КРУГ %d/%d" % (min(self.lap + 1, track.laps), track.laps)
+                self.banner = t("lap", min(self.lap + 1, track.laps), track.laps)
                 self.banner_t = 1.4
                 self.score += 100
+                self.nos = min(NOS_MAX, self.nos + NOS_LAP)
                 if self.mode == MODE_TIME:
                     self.time_left += TA_LAP_BONUS
             if self.dist >= track.laps * track.lap_len:
@@ -393,7 +709,8 @@ class Game:
         elif self.mode == MODE_TIME and self.dist >= self.next_checkpoint_d:
             self.time_left += CHECKPOINT_TIME
             self.score += CHECKPOINT_SCORE
-            self.banner = "ЧЕКПОИНТ +%.0fС" % CHECKPOINT_TIME
+            self.nos = min(NOS_MAX, self.nos + NOS_CHECKPOINT)
+            self.banner = t("checkpoint", CHECKPOINT_TIME)
             self.banner_t = 1.2
             self.next_checkpoint_d += CHECKPOINT_GAP
 
@@ -402,6 +719,11 @@ class Game:
             self.time_left -= dt
             if self.time_left <= 0:
                 self.finish("time")
+                return
+            ctx = self.campaign_ctx
+            if ctx and ctx["event"].get("target") \
+                    and self.dist >= ctx["event"]["target"]:
+                self.finish("race")
                 return
 
         # --- Спавн сущностей ---
@@ -417,27 +739,30 @@ class Game:
                 continue
             sw = SPRITES[e["sprite"]][0] * 3
             sh = SPRITES[e["sprite"]][1] * 3
-            if (abs(e["dist"] - self.dist) < (car.h + sh) / 2 - 10
-                    and abs(self.player_x - e["x"]) < (car.w + sw) / 2 - 8):
+            if (abs(e["dist"] - self.dist) < (stats.h + sh) / 2 - 10
+                    and abs(self.player_x - e["x"]) < (stats.w + sw) / 2 - 8):
                 self.traffic.remove(e)
                 if self.invuln <= 0:
+                    self.hits += 1
+                    speed_before = self.speed
                     self.health -= DAMAGE_TRAFFIC + min(10.0, self.speed / 40.0)
                     self.invuln = INVULN_TIME
                     self.mult = 1.0
                     self.speed *= 0.55
                     self.shake = 9.0
                     spawn_sparks(self, self.player_x, PLAYER_CY, 16)
+                    self._maybe_break(speed_before)
                     if self.health <= 0:
                         self.finish("wreck")
                         return
 
-        # --- Соперники (режим «Гонка») ---
+        # --- Соперники ---
         if self.rivals:
             update_rivals(self, dt, 1.0)
             for r in self.rivals:
                 if self.bump_cd <= 0 and (
-                        abs(r.dist - self.dist) < (car.h + r.h) / 2 - 8
-                        and abs(self.player_x - r.x) < (car.w + r.w) / 2 - 8):
+                        abs(r.dist - self.dist) < (stats.h + r.h) / 2 - 8
+                        and abs(self.player_x - r.x) < (stats.w + r.w) / 2 - 8):
                     push = 70.0 if self.player_x <= r.x else -70.0
                     self.player_x += push * dt * 6
                     self.speed *= 0.97
@@ -454,6 +779,7 @@ class Game:
                 if p["kind"] == "coin":
                     self.run_coins += 1
                     self.score += 25
+                    self.nos = min(NOS_MAX, self.nos + NOS_PICKUP)
                     spawn_sparkle(self, p["x"], HEIGHT - (p["dist"] - self.dist))
                 elif p["kind"] == "time":
                     self.score += 40
@@ -469,18 +795,42 @@ class Game:
             if o["dist"] < self.dist - 100:
                 self.obstacles.remove(o)
                 continue
-            if (self.invuln <= 0 and abs(o["dist"] - self.dist) < (car.h / 2 + 12)
-                    and abs(self.player_x - o["x"]) < (car.w / 2 + 10)):
+            if (self.invuln <= 0 and abs(o["dist"] - self.dist) < (stats.h / 2 + 12)
+                    and abs(self.player_x - o["x"]) < (stats.w / 2 + 10)):
                 self.obstacles.remove(o)
+                self.hits += 1
                 self.health -= DAMAGE_OBSTACLE
                 self.invuln = INVULN_TIME
                 self.mult = 1.0
                 self.speed *= 0.75
                 self.shake = 6.0
                 spawn_sparks(self, self.player_x, PLAYER_CY, 8)
+                self._maybe_break(0.0)
                 if self.health <= 0:
                     self.finish("wreck")
                     return
+
+        # --- Вход в пит-зону ---
+        if track.laps and self.broken:
+            in_zone = (self.dist % track.lap_len) > track.lap_len - PIT_ZONE
+            if in_zone:
+                self.pitting = True
+                self.pit_t = PIT_TIME
+                self.banner = t("pit_enter")
+                self.banner_t = 1.6
+
+    def _maybe_break(self, speed_before):
+        """Шанс поломки после сильного удара."""
+        if self.broken or self.pitting:
+            return
+        strong = speed_before >= BREAK_SPEED_HIT
+        weak = self.health < BREAK_HEALTH
+        if (strong or weak) and random.random() < BREAK_CHANCE:
+            self.broken = random.choice(("radiator", "suspension"))
+            self.banner = t("broken_radiator" if self.broken == "radiator"
+                            else "broken_suspension")
+            self.banner_t = 2.0
+            self.shake = max(self.shake, 12.0)
 
     def _spawn_all(self, track):
         horizon = self.dist + HEIGHT + 200
@@ -491,9 +841,8 @@ class Game:
                 "dist": d, "x": track.center_x(d) + lane * track.width_at(d) / 2 * 0.6,
                 "lane": lane,
                 "speed": track.traffic_speed * random.uniform(0.8, 1.05),
-                "sprite": random.choice(["hatch", "sedan", "van", "pickup", "muscle"]),
-                "color": random.choice(["#7d8aa0", "#9a4f5f", "#4e6e8e",
-                                        "#7a6a56", "#5b6e5b"]),
+                "sprite": random.choice(SPR_TRAFFIC),
+                "color": random.choice(SPR_COLORS),
             })
             self.next_traffic_d += random.uniform(track.gap_min, track.gap_max)
         while self.next_pickup_d < horizon:
@@ -529,7 +878,7 @@ class Game:
     # ---------------- Финиш ----------------
 
     def finish(self, reason):
-        pos = player_position(self) if self.mode == MODE_RACE else None
+        pos = player_position(self) if self.rivals else None
         coins = int(self.run_coins + self.score // 40 + self.dist // 10
                     + (RACE_REWARDS.get(pos, 25) if pos else 0))
         self.save.data["coins"] += coins
@@ -541,15 +890,28 @@ class Game:
         rows.sort(key=lambda r: -r["score"])
         self.save.data["scores"][key] = rows[:5]
         self.save.save()
-        self.results = {
+
+        results = {
             "reason": reason,
             "score": int(self.score),
             "coins": coins,
             "dist": int(self.dist),
             "record": new_record,
             "pos": pos,
-            "standings": standings(self) if self.mode == MODE_RACE else None,
+            "standings": standings(self) if self.rivals else None,
         }
+        # --- Итоги кампании ---
+        if self.campaign_ctx:
+            ctx = self.campaign_ctx
+            ev = ctx["event"]
+            won = (reason == "race") and (
+                ev["type"] != "race1" or pos == 1)
+            clean = self.hits == 0
+            results["campaign_reward"] = campaign.complete(
+                self.save, ctx["ch"], ctx["ev"], won, clean)
+            results["campaign"] = True
+            results["hits"] = self.hits
+        self.results = results
         self.set_state(ST_OVER)
 
     # ---------------- Отрисовка ----------------
@@ -567,6 +929,16 @@ class Game:
             screens.draw_tracks(self)
         elif st == ST_SETTINGS:
             screens.draw_settings(self)
+        elif st == ST_KEYS:
+            screens.draw_keys(self)
+        elif st == ST_STORY:
+            story_screen.draw_story(self)
+        elif st == ST_CUT:
+            cutscene.draw_cutscene(self)
+        elif st == ST_DIALOG:
+            cutscene.draw_dialog(self)
+        elif st == ST_TUNE:
+            tune_screen.draw_tune(self)
         elif st == ST_GAME:
             self.draw_game()
         elif st == ST_OVER:
@@ -579,10 +951,10 @@ class Game:
         sx = int(random.uniform(-1, 1) * self.shake)
         sy = int(random.uniform(-1, 1) * self.shake)
         track = self.track
-        car = self.car
+        stats = self.stats
         pal = adjust_palette(track.palette, self.weather)
 
-        # Дорога полосами (чередование газона + покрытие + разметка)
+        # Дорога полосами (чередование газона + покрытие + разметка + погода)
         for y in range(-24, HEIGHT + 24, 24):
             wd = self.dist + (HEIGHT - y - sy)
             grass = pal["g_a"] if int(wd // 24) % 2 == 0 else pal["g_b"]
@@ -591,19 +963,41 @@ class Game:
             half = track.width_at(wd) / 2
             cv.create_rectangle(int(cx - half), y + sy, int(cx + half), y + 24 + sy,
                                 fill=pal["road"], outline="")
-            cv.create_rectangle(int(cx - half) - 3, y + sy, int(cx - half), y + 24 + sy,
+            edge_l = int(cx - half)
+            edge_r = int(cx + half)
+            cv.create_rectangle(edge_l - 3, y + sy, edge_l, y + 24 + sy,
                                 fill=pal["edge"], outline="")
-            cv.create_rectangle(int(cx + half), y + sy, int(cx + half) + 3, y + 24 + sy,
+            cv.create_rectangle(edge_r, y + sy, edge_r + 3, y + 24 + sy,
                                 fill=pal["edge"], outline="")
+            # Снег на обочинах
+            if self.weather == "snow":
+                cv.create_rectangle(edge_l - 9, y + sy, edge_l - 3, y + 24 + sy,
+                                    fill="#f4f8ff", outline="")
+                cv.create_rectangle(edge_r + 3, y + sy, edge_r + 9, y + 24 + sy,
+                                    fill="#f4f8ff", outline="")
+            # Лужи в дождь
+            if self.weather == "rain" and int(wd // 96) % 4 == 0:
+                cv.create_rectangle(int(cx - half * 0.4), y + sy + 6,
+                                    int(cx + half * 0.1), y + 18 + sy,
+                                    fill="#2a3a55", outline="")
             if int(wd // 48) % 2 == 0:
                 cv.create_rectangle(int(cx) - 2, y + sy, int(cx) + 2, y + 24 + sy,
                                     fill=pal["mark"], outline="")
 
-        # Линии кругов (круговые трассы) и чекпоинты
+        # Линии кругов и чекпоинтов + пит-зона
         marks = []
         if track.laps:
             k = max(1, int(self.dist // track.lap_len) + 1)
             marks = [k * track.lap_len]
+            zone_d = k * track.lap_len - PIT_ZONE
+            yz = HEIGHT - (zone_d - self.dist) + sy
+            if -10 < yz < HEIGHT + 10:
+                cxz = track.center_x(zone_d) + sx
+                halfz = track.width_at(zone_d) / 2
+                cv.create_rectangle(int(cxz + halfz - 80), int(yz) - 8,
+                                    int(cxz + halfz - 6), int(yz) + 8,
+                                    fill="#2ce8f5", outline="#0f7f8a")
+                txt(cv, cxz + halfz - 43, yz, "PIT", 9, "#0f3f4a")
         elif self.mode == MODE_TIME:
             marks = [self.next_checkpoint_d]
         for md in marks:
@@ -675,14 +1069,30 @@ class Game:
                 draw_sprite(cv, r.x + sx, y, r.car.sprite, 3, r.color,
                             stripe=True)
 
-        # Игрок (моргает при неуязвимости)
+        # Игрок (мигает при неуязвимости)
         blink = self.invuln > 0 and int(self.ui_time * 10) % 2 == 0
         if not blink:
-            cv.create_oval(self.player_x + sx - car.w / 2, PLAYER_CY + sy + 10,
-                           self.player_x + sx + car.w / 2, PLAYER_CY + sy + 18,
+            cv.create_oval(self.player_x + sx - stats.w / 2, PLAYER_CY + sy + 10,
+                           self.player_x + sx + stats.w / 2, PLAYER_CY + sy + 18,
                            fill=COL_SHADOW, outline="")
-            draw_sprite(cv, self.player_x + sx, PLAYER_CY + sy, car.sprite, 3,
-                        car.color, stripe=car.stripe)
+            draw_sprite(cv, self.player_x + sx, PLAYER_CY + sy, self.car.sprite, 3,
+                        self.car.color, stripe=self.car.stripe)
+
+        # Свет фар ночью
+        if self.weather == "night":
+            cv.create_polygon(self.player_x + sx - 14, PLAYER_CY + sy - 20,
+                              self.player_x + sx - 60, PLAYER_CY + sy - 190,
+                              self.player_x + sx + 60, PLAYER_CY + sy - 190,
+                              self.player_x + sx + 14, PLAYER_CY + sy - 20,
+                              fill="#ffe9a8", outline="", stipple="gray25")
+        # Линии скорости NOS
+        if self.nos_active:
+            for i in range(6):
+                ly = 120 + (i * 97 + int(self.ui_time * 900)) % 460
+                lw = 30 + (i * 13) % 40
+                lx = 30 if i % 2 == 0 else WIDTH - 30 - lw
+                cv.create_rectangle(lx, ly, lx + lw, ly + 3,
+                                    fill="#2ce8f5", outline="")
 
         effects.draw_particles(self, sy, sx)
         effects.draw_skids(self)
@@ -701,7 +1111,17 @@ class Game:
             from ui.widgets import dim
             dim(cv, "gray25")
             txt(cv, 240, 280, str(int(self.countdown) + 1), 48, COL_ACCENT)
-            txt(cv, 240, 340, "ПРИГОТОВЬТЕСЬ!", 14, COL_TEXT)
+            txt(cv, 240, 340, t("get_ready"), 14, COL_TEXT)
 
         if self.paused:
             screens.draw_pause(self)
+
+
+def tracks_suit(stars):
+    """Множители (сцепление, мощность) по звёздам пригодности."""
+    from tracks.models import suit_factor
+    return suit_factor(stars)
+
+
+SPR_TRAFFIC = ["hatch", "sedan", "van", "pickup", "muscle"]
+SPR_COLORS = ["#7d8aa0", "#9a4f5f", "#4e6e8e", "#7a6a56", "#5b6e5b"]
