@@ -7,7 +7,7 @@ g.dlg_seq/g.dlg_i/g.dlg_t — диалог. Модуль только рисуе
 
 import math
 
-from game.constants import (COL_ACCENT, COL_DIM, COL_PANEL, COL_PANEL_D,
+from game.constants import (COL_ACCENT, COL_DIM, COL_GOOD, COL_PANEL_D,
                             COL_SHADOW, COL_TEXT, HEIGHT, WIDTH)
 from game.localize import t
 from ui.widgets import add_button, panel, txt

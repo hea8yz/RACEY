@@ -17,7 +17,7 @@ from cars.sprites import DECO, SPRITES
 from game import effects, tuning
 from game import inputs
 from game.constants import (BREAK_CHANCE, BREAK_HEALTH, BREAK_SPEED_HIT,
-                            COL_ACCENT, COL_DANGER, COL_SHADOW, COL_TEXT,
+                            COL_ACCENT, COL_SHADOW, COL_TEXT,
                             DAMAGE_OBSTACLE, DAMAGE_TRAFFIC, DT, FPS,
                             HEALTH_MAX, HEIGHT, INVULN_TIME, MAX_STEPS,
                             MODE_CLASSIC, MODE_RACE, MODE_TIME, NOS_ACCEL,
@@ -242,6 +242,24 @@ class Game:
         self.canvas.bind("<Button-1>", self._on_click)
         self.canvas.bind("<Motion>", self._on_motion)
         self.root.protocol("WM_DELETE_WINDOW", self.quit_app)
+        # Ошибки в колбэках вне игрового цикла (события Tk) — тоже в лог и на экран,
+        # чтобы игрок никогда не оставался с чёрным/пустым окном.
+        self.root.report_callback_exception = self._on_tk_error
+
+    def _on_tk_error(self, exc, val, tb):
+        try:
+            with open(ERROR_LOG, "a", encoding="utf-8") as f:
+                f.write(traceback.format_exception(exc, val, tb))
+                f.write("\n" + "-" * 60 + "\n")
+        except OSError:
+            pass
+        try:
+            self.canvas.create_rectangle(0, HEIGHT - 56, WIDTH, HEIGHT,
+                                         fill="#1a1c2c", outline="")
+            self.canvas.create_text(WIDTH / 2, HEIGHT - 28, text=t("err_msg"),
+                                    fill="#e43b44", font=font(10), width=440)
+        except Exception:
+            pass
 
     def _on_key(self, event):
         # Захват клавиши для переназначения

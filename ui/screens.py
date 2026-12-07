@@ -13,7 +13,7 @@ from game.constants import (CLASS_KEYS, COL_ACCENT, COL_BG, COL_DANGER,
                             COL_DIM, COL_GOOD, COL_PANEL, COL_PANEL_D,
                             COL_SHADOW, COL_TEXT, HEALTH_MAX, HEIGHT,
                             MODES, MODE_KEYS, MODE_RACE,
-                            NOS_MAX, RACE_LAPS, VERSION, WIDTH, font)
+                            NOS_MAX, RACE_LAPS, VERSION, WIDTH)
 from game.inputs import ACTIONS, bind_label
 from game.localize import t
 from game.racing import player_position, standings

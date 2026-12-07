@@ -3,10 +3,10 @@
 from cars import CARS
 from game import tuning
 from game.constants import (COL_ACCENT, COL_BG, COL_DANGER, COL_DIM, COL_GOOD,
-                            COL_PANEL, COL_PANEL_D, COL_SHADOW, COL_TEXT,
+                            COL_PANEL_D, COL_SHADOW, COL_TEXT,
                             HEIGHT, WIDTH, TUNE_LEVELS)
 from game.localize import t
-from ui.widgets import add_button, bar, panel, txt
+from ui.widgets import add_button, panel, txt
 
 PART_COLORS = {
     "engine": COL_DANGER, "accel": COL_ACCENT, "brake": COL_GOOD,

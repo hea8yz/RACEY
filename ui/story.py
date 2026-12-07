@@ -1,9 +1,9 @@
 """Хаб кампании: главы, заезды, статусы, награды."""
 
 from game import campaign, story
-from game.constants import (COL_ACCENT, COL_BG, COL_DANGER, COL_DIM, COL_GOOD,
-                            COL_PANEL, COL_PANEL_D, COL_SHADOW, COL_TEXT,
-                            HEIGHT, WIDTH)
+from game.constants import (COL_ACCENT, COL_BG, COL_DIM, COL_GOOD,
+                            COL_PANEL, COL_PANEL_D, COL_TEXT, HEIGHT,
+                            WIDTH)
 from game.localize import t
 from ui.cutscene import draw_portrait
 from ui.widgets import add_button, panel, txt
