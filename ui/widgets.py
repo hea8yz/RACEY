@@ -1,4 +1,16 @@
-"""Переиспользуемые UI-элементы: текст, панели, кнопки, полосы, затемнение, fade."""
+"""
+Переиспользуемые UI-элементы: текст, панели, кнопки, полосы, затемнение, fade.
+
+Патч производительности v2.0: пиксельные спрайты машин и декора рендерятся
+в tk.PhotoImage ОДИН раз и кэшируются (LRU с ограничением размера) — вместо
+десятков create_rectangle на каждую машину в каждом кадре теперь один
+create_image с готовым изображением. Псевдо-3D поворот в гараже (scale_x < 1)
+рисуется по-старому прямоугольниками — он нужен только на экране гаража.
+"""
+
+from collections import OrderedDict
+
+import tkinter as tk
 
 from game.constants import (COL_ACCENT, COL_BG, COL_DANGER, COL_DIM,
                             COL_PANEL, COL_PANEL_D, COL_SHADOW, COL_TEXT,
@@ -6,6 +18,69 @@ from game.constants import (COL_ACCENT, COL_BG, COL_DANGER, COL_DIM,
 from game.utils import lighten
 
 FADE_STEPS = ((0.8, "gray75"), (0.55, "gray50"), (0.3, "gray25"), (0.001, "gray12"))
+
+# ---------------- LRU-кэш пиксельных спрайтов ----------------
+
+IMG_CACHE_MAX = 64
+_img_cache = OrderedDict()
+
+
+def sprite_colors(body):
+    """Палитра ключей спрайта для данного цвета кузова."""
+    from game.utils import shade
+    return {"B": body, "D": shade(body, 0.6), "T": "#20223a",
+            "W": COL_BG, "L": "#f7f7ff", "R": COL_DANGER,
+            "S": shade(body, 0.75)}
+
+
+def _build_photo(sprite, scale, body, stripe):
+    """Генерирует tk.PhotoImage спрайта (один раз на комбинацию ключей)."""
+    w_units, h_units, rects = sprite
+    colors = sprite_colors(body)
+    w = max(1, int(round(w_units * scale)))
+    h = max(1, int(round(h_units * scale)))
+    img = tk.PhotoImage(width=w, height=h)
+    k = scale
+    for (x, y, rw, rh, key) in rects:
+        col = colors.get(key, key)
+        x0 = int(round(x * k))
+        y0 = int(round(y * k))
+        x1 = max(x0 + 1, int(round((x + rw) * k)))
+        y1 = max(y0 + 1, int(round((y + rh) * k)))
+        x0, y0 = max(0, x0), max(0, y0)
+        x1, y1 = min(w, x1), min(h, y1)
+        if x1 > x0 and y1 > y0:
+            img.put(col, to=(x0, y0, x1, y1))
+    if stripe and "S" not in {r[4] for r in rects}:
+        cxu = w_units / 2
+        x0 = max(0, int(round((cxu - 0.5) * k)))
+        x1 = min(w, max(x0 + 1, int(round((cxu + 0.5) * k))))
+        if x1 > x0:
+            img.put(colors["S"], to=(x0, 0, x1, h))
+    return img
+
+
+def cached_photo(sprite, scale, body, stripe=False):
+    """PhotoImage из LRU-кэша; ключ включает всё, что влияет на картинку."""
+    key = (id(sprite), sprite[0], sprite[1], scale, body, bool(stripe))
+    img = _img_cache.get(key)
+    if img is not None:
+        _img_cache.move_to_end(key)
+        return img
+    img = _build_photo(sprite, scale, body, stripe)
+    _img_cache[key] = img
+    while len(_img_cache) > IMG_CACHE_MAX:
+        _img_cache.popitem(last=False)
+    return img
+
+
+def clear_photo_cache():
+    """Полная выгрузка кэша (например, при выходе из игры)."""
+    _img_cache.clear()
+
+
+def cache_size():
+    return len(_img_cache)
 
 
 def txt(cv, x, y, s, size=14, color=COL_TEXT, bold=True, anchor="center"):
@@ -63,8 +138,8 @@ def fade_overlay(cv, fade):
     dim(cv, "gray12")
 
 
-def draw_sprite(cv, cx, bottom_y, sprite, scale, body, scale_x=1.0, stripe=False):
-    """Пиксельный силуэт машины из прямоугольников. scale_x < 1 — псевдо-3D поворот."""
+def _draw_sprite_rects(cv, cx, bottom_y, sprite, scale, body, scale_x, stripe):
+    """Резервный путь: псевдо-3D (scale_x != 1) — прямоугольниками, как раньше."""
     from game.utils import shade
     w_units, h_units, rects = sprite
     px = cx - w_units * scale * scale_x / 2
@@ -85,12 +160,22 @@ def draw_sprite(cv, cx, bottom_y, sprite, scale, body, scale_x=1.0, stripe=False
                             fill=colors["S"], outline="")
 
 
+def draw_sprite(cv, cx, bottom_y, sprite, scale, body, scale_x=1.0, stripe=False):
+    """Пиксельный силуэт машины. Горячий путь — кэшированный PhotoImage."""
+    if scale_x != 1.0:
+        _draw_sprite_rects(cv, cx, bottom_y, sprite, scale, body, scale_x, stripe)
+        return
+    w_units, h_units, _rects = sprite
+    img = cached_photo(sprite, scale, body, stripe)
+    cv.create_image(int(cx - w_units * scale / 2),
+                    int(bottom_y - h_units * scale),
+                    image=img, anchor="nw")
+
+
 def draw_deco(cv, cx, bottom_y, sprite, scale):
-    """Декорация обочины: спрайт с собственными цветами прямоугольников."""
-    w_units, h_units, rects = sprite
-    px = cx - w_units * scale / 2
-    py = bottom_y - h_units * scale
-    for (x, y, rw, rh, col) in rects:
-        cv.create_rectangle(int(px + x * scale), int(py + y * scale),
-                            int(px + (x + rw) * scale), int(py + (y + rh) * scale),
-                            fill=col, outline="")
+    """Декорация обочины: кэшированный PhotoImage (цвета внутри спрайта)."""
+    w_units, h_units, _rects = sprite
+    img = cached_photo(sprite, scale, "#000000", False)
+    cv.create_image(int(cx - w_units * scale / 2),
+                    int(bottom_y - h_units * scale),
+                    image=img, anchor="nw")

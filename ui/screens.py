@@ -12,7 +12,7 @@ from cars import CARS, CAR_IDS
 from game.constants import (CLASS_KEYS, COL_ACCENT, COL_BG, COL_DANGER,
                             COL_DIM, COL_GOOD, COL_PANEL, COL_PANEL_D,
                             COL_SHADOW, COL_TEXT, HEALTH_MAX, HEIGHT,
-                            LOAD_TIME, MODES, MODE_KEYS, MODE_RACE,
+                            MODES, MODE_KEYS, MODE_RACE,
                             NOS_MAX, RACE_LAPS, VERSION, WIDTH, font)
 from game.inputs import ACTIONS, bind_label
 from game.localize import t
@@ -91,7 +91,7 @@ def _road_scene(g, horizon, dist):
 def draw_loading(g):
     """Загрузка: полосы неба, едет машина, прогресс-бар, появление логотипа."""
     cv = g.canvas
-    k = clamp(g.load_t / LOAD_TIME, 0.0, 1.0)
+    k = clamp(getattr(g, "load_ratio", 0.0), 0.0, 1.0)
     _road_scene(g, 500, g.menu_dist * 2.0)
     x = int(-60 + k * (WIDTH + 140))
     bob = int(math.sin(g.ui_time * 18) * 2)
