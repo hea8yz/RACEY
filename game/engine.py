@@ -1148,6 +1148,13 @@ class Game:
                     track.width_at(d["dist"]) / 2 + d["off"]) + sx
                 draw_deco(cv, x, y, DECO[d["kind"]], 3)
 
+        # Следы шин — строго под всеми объектами
+        effects.draw_skids(self)
+
+        # Нижний слой погоды: тонировка и конус фар (не глушит машины)
+        if self.wfx:
+            self.wfx.draw_under(cv, self.player_x + sx, PLAYER_CY + sy)
+
         # Бонусы
         for p in self.pickups:
             y = HEIGHT - (p["dist"] - self.dist) + sy
@@ -1170,49 +1177,56 @@ class Game:
                     cv.create_rectangle(x - 5, y - 2, x + 5, y + 2,
                                         fill="#f4f4f4", outline="")
 
-        # Препятствия
+        # Препятствия, трафик, соперники и игрок — единый проход псевдо-глубины:
+        # чем выше элемент на экране (дальше по дистанции), тем раньше рисуется.
+        ents = []
         for o in self.obstacles:
             y = HEIGHT - (o["dist"] - self.dist) + sy
             if -20 < y < HEIGHT + 20:
-                x = o["x"] + sx
+                ents.append((y, "o", o))
+        for e in self.traffic:
+            y = HEIGHT - (e["dist"] - self.dist) + sy
+            if -40 < y < HEIGHT + 40:
+                ents.append((y, "t", e))
+        for r in self.rivals:
+            y = HEIGHT - (r.dist - self.dist) + sy
+            if -40 < y < HEIGHT + 40:
+                ents.append((y, "r", r))
+        blink = self.invuln > 0 and int(self.ui_time * 10) % 2 == 0
+        if not blink:
+            ents.append((PLAYER_CY + sy, "p", None))
+        ents.sort(key=lambda it: it[0])
+        for y, kind, obj in ents:
+            if kind == "o":
+                x = obj["x"] + sx
                 cv.create_rectangle(x - 12, y - 8, x + 12, y + 8,
                                     fill="#feae34", outline="#20223a")
                 cv.create_rectangle(x - 8, y - 4, x - 2, y + 4,
                                     fill="#20223a", outline="")
                 cv.create_rectangle(x + 2, y - 4, x + 8, y + 4,
                                     fill="#20223a", outline="")
-
-        # Трафик
-        for e in self.traffic:
-            y = HEIGHT - (e["dist"] - self.dist) + sy
-            if -40 < y < HEIGHT + 40:
-                draw_sprite(cv, e["x"] + sx, y, SPRITES[e["sprite"]], 3, e["color"])
-
-        # Соперники
-        for r in self.rivals:
-            y = HEIGHT - (r.dist - self.dist) + sy
-            if -40 < y < HEIGHT + 40:
-                cv.create_oval(r.x + sx - r.w / 2, y - 4, r.x + sx + r.w / 2, y + 4,
+            elif kind == "t":
+                draw_sprite(cv, obj["x"] + sx, y, SPRITES[obj["sprite"]], 3,
+                            obj["color"])
+            elif kind == "r":
+                cv.create_oval(obj.x + sx - obj.w / 2, y - 4,
+                               obj.x + sx + obj.w / 2, y + 4,
                                fill=COL_SHADOW, outline="")
-                draw_sprite(cv, r.x + sx, y, r.car.sprite, 3, r.color,
+                draw_sprite(cv, obj.x + sx, y, obj.car.sprite, 3, obj.color,
                             stripe=True)
+            else:
+                px = self.player_x + sx
+                cv.create_oval(px - stats.w / 2, PLAYER_CY + sy + 10,
+                               px + stats.w / 2, PLAYER_CY + sy + 18,
+                               fill=COL_SHADOW, outline="")
+                draw_sprite(cv, px, PLAYER_CY + sy, self.car.sprite, 3,
+                            self.car.color, stripe=self.car.stripe)
+                if self.weather == "night":
+                    # Контур-подсветка: игрок читается на любой тёмной палитре
+                    cv.create_oval(px - stats.w / 2 - 3, PLAYER_CY + sy - stats.h - 2,
+                                   px + stats.w / 2 + 3, PLAYER_CY + sy + 4,
+                                   outline="#ffe9a8", width=2)
 
-        # Игрок (мигает при неуязвимости)
-        blink = self.invuln > 0 and int(self.ui_time * 10) % 2 == 0
-        if not blink:
-            cv.create_oval(self.player_x + sx - stats.w / 2, PLAYER_CY + sy + 10,
-                           self.player_x + sx + stats.w / 2, PLAYER_CY + sy + 18,
-                           fill=COL_SHADOW, outline="")
-            draw_sprite(cv, self.player_x + sx, PLAYER_CY + sy, self.car.sprite, 3,
-                        self.car.color, stripe=self.car.stripe)
-
-        # Свет фар ночью
-        if self.weather == "night":
-            cv.create_polygon(self.player_x + sx - 14, PLAYER_CY + sy - 20,
-                              self.player_x + sx - 60, PLAYER_CY + sy - 190,
-                              self.player_x + sx + 60, PLAYER_CY + sy - 190,
-                              self.player_x + sx + 14, PLAYER_CY + sy - 20,
-                              fill="#ffe9a8", outline="", stipple="gray25")
         # Линии скорости NOS
         if self.nos_active:
             for i in range(6):
@@ -1222,11 +1236,12 @@ class Game:
                 cv.create_rectangle(lx, ly, lx + lw, ly + 3,
                                     fill="#2ce8f5", outline="")
 
+        # Частицы поверх машин: искры и пыль читаются как источник события
         effects.draw_particles(self, sy, sx)
-        effects.draw_skids(self)
         if self.wfx:
             self.wfx.draw(cv, self.player_x + sx, PLAYER_CY + sy)
 
+        # HUD — самый верхний слой, ничто его не перекрывает
         screens.draw_hud(self)
 
         # Баннер события

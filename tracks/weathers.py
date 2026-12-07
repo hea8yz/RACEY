@@ -74,28 +74,37 @@ class WeatherFX:
             elif d[0] > 490:
                 d[0] = -10
 
+    def draw_under(self, cv, player_x, player_y):
+        """Нижний слой погоды: тонирующие оверлеи и свет фар. Рисуется ДО
+        машин, затемнение не глушит спрайты игрока и трафика."""
+        w = self.wid
+        if w == "rain":
+            cv.create_rectangle(0, 0, 480, 720, fill="#0d1a2e", outline="", stipple="gray12")
+        elif w == "snow":
+            cv.create_rectangle(0, 0, 480, 720, fill="#e8f2f8", outline="", stipple="gray12")
+        elif w == "fog":
+            cv.create_rectangle(0, 0, 480, 720, fill="#c8d4e0", outline="", stipple="gray12")
+        elif w == "night":
+            cv.create_rectangle(0, 0, 480, 720, fill="#0d0e1a", outline="", stipple="gray75")
+            # Конус фар игрока — под машинами, свет лежит на дороге
+            px, py = int(player_x), int(player_y)
+            cv.create_polygon(px - 26, py - 10, px + 26, py - 10,
+                              px + 150, py - 400, px - 150, py - 400,
+                              fill="#ffe9a8", outline="", stipple="gray50")
+
     def draw(self, cv, player_x, player_y):
+        """Передний слой погоды: капли, снежинки, полосы тумана."""
         w = self.wid
         if w == "rain":
             for d in self.drops:
                 x, y = int(d[0]), int(d[1])
                 cv.create_rectangle(x, y, x + 1, y + 9, fill="#7da9d8", outline="")
-            cv.create_rectangle(0, 0, 480, 720, fill="#0d1a2e", outline="", stipple="gray12")
         elif w == "snow":
             for d in self.drops:
                 x, y = int(d[0]), int(d[1])
                 cv.create_rectangle(x, y, x + 2, y + 2, fill="#f4f4f4", outline="")
-            cv.create_rectangle(0, 0, 480, 720, fill="#e8f2f8", outline="", stipple="gray12")
         elif w == "fog":
             for i in range(5):
                 y = int((self.t * 12 + i * 160) % 860) - 80
                 cv.create_rectangle(0, y, 480, y + 56, fill="#c8d4e0",
                                     outline="", stipple="gray25")
-            cv.create_rectangle(0, 0, 480, 720, fill="#c8d4e0", outline="", stipple="gray12")
-        elif w == "night":
-            cv.create_rectangle(0, 0, 480, 720, fill="#0d0e1a", outline="", stipple="gray75")
-            # Конус фар игрока
-            px, py = int(player_x), int(player_y)
-            cv.create_polygon(px - 26, py - 10, px + 26, py - 10,
-                              px + 150, py - 400, px - 150, py - 400,
-                              fill="#ffe9a8", outline="", stipple="gray50")
