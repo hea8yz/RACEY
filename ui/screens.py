@@ -332,8 +332,9 @@ def draw_hud(g):
         bar(cv, 70, 94, 98, 12, g.nos / NOS_MAX, ncol)
     else:
         txt(cv, 20, 100, t("nos_no"), 8, COL_DIM, anchor="w")
-    if g.broken and int(g.ui_time * 4) % 2:
-        txt(cv, 240, 78, t("hud_broken"), 13, COL_DANGER)
+    if g.broken:
+        col = COL_DANGER if int(g.ui_time * 4) % 2 else COL_TEXT
+        txt(cv, 240, 78, t("hud_broken"), 13, col)
     if g.pitting:
         txt(cv, 240, 102, "%s %.1f" % (t("pit_enter"), g.pit_t), 12,
             COL_ACCENT)

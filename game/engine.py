@@ -16,14 +16,15 @@ from cars import CAR_IDS, get_car
 from cars.sprites import DECO, SPRITES
 from game import effects, tuning
 from game import inputs
-from game.constants import (BREAK_CHANCE, BREAK_HEALTH, BREAK_SPEED_HIT,
+from game.constants import (BREAK_CHANCE, BREAK_SPEED_HIT,
                             COL_ACCENT, COL_SHADOW, COL_TEXT,
                             DAMAGE_OBSTACLE, DAMAGE_TRAFFIC, DT, FPS,
                             HEALTH_MAX, HEIGHT, INVULN_TIME, MAX_STEPS,
                             MODE_CLASSIC, MODE_RACE, MODE_TIME, NOS_ACCEL,
                             NOS_CHECKPOINT, NOS_DRAIN, NOS_LAP, NOS_MAX,
                             NOS_MIN_FILL, NOS_PICKUP, NOS_REGEN, NOS_SPEED,
-                            LOAD_TIME, PIT_TIME, PIT_ZONE, RACE_REWARDS, ST_CUT,
+                            LOAD_TIME, PIT_MAX, PIT_MIN, PIT_ZONE, RACE_REWARDS,
+                            ST_CUT,
                             ST_DIALOG, ST_GAME, ST_GARAGE, ST_KEYS, ST_LOAD,
                             ST_MENU, ST_OVER, ST_SETTINGS, ST_STORY, ST_TRACKS,
                             ST_TUNE, TA_LAP_BONUS, TA_PICKUP_BONUS,
@@ -923,6 +924,7 @@ class Game:
             if (self.invuln <= 0 and abs(o["dist"] - self.dist) < (stats.h / 2 + 12)
                     and abs(self.player_x - o["x"]) < (stats.w / 2 + 10)):
                 self.obstacles.remove(o)
+                speed_before = self.speed
                 self.hits += 1
                 self.health -= DAMAGE_OBSTACLE
                 self.invuln = INVULN_TIME
@@ -930,32 +932,35 @@ class Game:
                 self.speed *= 0.75
                 self.shake = 6.0
                 spawn_sparks(self, self.player_x, PLAYER_CY, 8)
-                self._maybe_break(0.0)
+                self._maybe_break(speed_before)
                 if self.health <= 0:
                     self.finish("wreck")
                     return
 
-        # --- Вход в пит-зону ---
+        # --- Вход в пит-зону: время ремонта зависит от тяжести повреждений ---
         if track.laps and self.broken:
             in_zone = (self.dist % track.lap_len) > track.lap_len - PIT_ZONE
             if in_zone:
                 self.pitting = True
-                self.pit_t = PIT_TIME
+                severity = (HEALTH_MAX - self.health) / HEALTH_MAX
+                self.pit_t = min(PIT_MAX, PIT_MIN + (PIT_MAX - PIT_MIN) * severity)
                 self.banner = t("pit_enter")
                 self.banner_t = 1.6
 
     def _maybe_break(self, speed_before):
-        """Шанс поломки после сильного удара."""
+        """Поломка ТОЛЬКО от сильного удара на скорости выше порога.
+        Слабые касания и низкое здоровье машину больше не ломают."""
         if self.broken or self.pitting:
             return
-        strong = speed_before >= BREAK_SPEED_HIT
-        weak = self.health < BREAK_HEALTH
-        if (strong or weak) and random.random() < BREAK_CHANCE:
+        if speed_before < BREAK_SPEED_HIT:
+            return
+        if random.random() < BREAK_CHANCE:
             self.broken = random.choice(("radiator", "suspension"))
             self.banner = t("broken_radiator" if self.broken == "radiator"
                             else "broken_suspension")
             self.banner_t = 2.0
             self.shake = max(self.shake, 12.0)
+            spawn_sparks(self, self.player_x, PLAYER_CY, 24)
 
     def _spawn_all(self, track):
         horizon = self.dist + HEIGHT + 200
