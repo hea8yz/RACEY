@@ -185,6 +185,8 @@ class Game:
         self.track = TRACKS[self.save.data["selected_track"]]
         self.mode = self.save.data["selected_mode"]
         self.weather = self.track.weathers[0]
+        # Палитра с поправкой на погоду неизменна весь заезд — считаем один раз
+        self.pal = adjust_palette(self.track.palette, self.weather)
         self.wfx = None
         self.rivals = []
         self.traffic = []
@@ -1085,7 +1087,7 @@ class Game:
         sy = int(random.uniform(-1, 1) * self.shake)
         track = self.track
         stats = self.stats
-        pal = adjust_palette(track.palette, self.weather)
+        pal = self.pal
 
         # Дорога полосами (чередование газона + покрытие + разметка + погода)
         for y in range(-24, HEIGHT + 24, 24):
