@@ -184,7 +184,12 @@ class Game:
     def _reset_run(self):
         self.track = TRACKS[self.save.data["selected_track"]]
         self.mode = self.save.data["selected_mode"]
-        self.weather = self.track.weathers[0]
+        # Погода выбранная игроком (иначе первая для трассы) — здесь, а не в
+        # start_race: раньше _reset_run затирал выбор обратно на weathers[0].
+        wid = self.save.data["weathers"].get(self.track.id,
+                                             self.track.weathers[0])
+        self.weather = (wid if wid in self.track.weathers
+                        else self.track.weathers[0])
         # Палитра с поправкой на погоду неизменна весь заезд — считаем один раз
         self.pal = adjust_palette(self.track.palette, self.weather)
         self.wfx = None
@@ -252,7 +257,7 @@ class Game:
     def _on_tk_error(self, exc, val, tb):
         try:
             with open(ERROR_LOG, "a", encoding="utf-8") as f:
-                f.write(traceback.format_exception(exc, val, tb))
+                f.write("".join(traceback.format_exception(exc, val, tb)))
                 f.write("\n" + "-" * 60 + "\n")
         except OSError:
             pass
@@ -343,8 +348,6 @@ class Game:
         if ctx:
             self.mode = (MODE_RACE if ctx["event"]["type"] == "race1"
                          else MODE_TIME)
-        wid = self.save.data["weathers"].get(self.track.id, self.track.weathers[0])
-        self.weather = wid if wid in self.track.weathers else self.track.weathers[0]
         self._reset_run()
         self.wfx = WeatherFX(self.weather)
         if self.mode == MODE_RACE:
