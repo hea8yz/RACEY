@@ -27,8 +27,8 @@ MODES = (MODE_CLASSIC, MODE_TIME, MODE_RACE)
 MODE_KEYS = {MODE_CLASSIC: "mode_classic", MODE_TIME: "mode_time", MODE_RACE: "mode_race"}
 
 TA_START_TIME = 30.0
-TA_PICKUP_BONUS = 3.0
-TA_LAP_BONUS = 8.0
+TA_PICKUP_BONUS = 2.0
+TA_LAP_BONUS = 6.0
 
 HEALTH_MAX = 100.0
 DAMAGE_TRAFFIC = 12.0
@@ -36,7 +36,7 @@ DAMAGE_OBSTACLE = 6.0
 INVULN_TIME = 1.2
 
 RACE_LAPS = 3
-RACE_REWARDS = {1: 150, 2: 100, 3: 70, 4: 50, 5: 35, 6: 25}
+RACE_REWARDS = {1: 250, 2: 170, 3: 120, 4: 90, 5: 65, 6: 45}
 
 # --- Классы машин ---
 CLASSES = ("hatch", "sedan", "sport", "muscle", "super", "offroad")

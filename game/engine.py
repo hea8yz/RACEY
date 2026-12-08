@@ -45,8 +45,8 @@ from ui import tune as tune_screen
 from ui.canvas_pool import PoolCanvas
 from ui.widgets import clear_photo_cache, draw_deco, draw_sprite, fade_overlay, txt
 
-CHECKPOINT_GAP = 1000.0
-CHECKPOINT_TIME = 5.0
+CHECKPOINT_GAP = 1500.0
+CHECKPOINT_TIME = 3.5
 CHECKPOINT_SCORE = 50
 PLAYER_CY = HEIGHT - 130
 TRACK_INDEX = {tr.id: i for i, tr in enumerate(TRACKS)}
@@ -1026,8 +1026,14 @@ class Game:
     def finish(self, reason):
         from game import campaign
         pos = player_position(self) if self.rivals else None
-        coins = int(self.run_coins + self.score // 40 + self.dist // 10
-                    + (RACE_REWARDS.get(pos, 25) if pos else 0))
+        # 3.0: доход умереннее, множитель за сложность трассы и бонус за чистую езду
+        stars = max(1, self.track.stars)
+        coins = (self.run_coins + int(self.score) // 80 + int(self.dist) // 40)
+        coins = int(coins * (1.0 + (stars - 1) * 0.3))
+        if self.hits == 0:
+            coins = int(coins * 1.15)
+        if pos:
+            coins += RACE_REWARDS.get(pos, 25)
         self.save.data["coins"] += coins
         key = "%s_%s" % (self.mode, self.track.id)
         rows = list(self.save.data["scores"].get(key, []))
