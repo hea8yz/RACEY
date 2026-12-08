@@ -46,7 +46,7 @@ def draw_story(g):
         txt(cv, 30, y + 14, t("chapter", i + 1), 10, _status_color(
             "current" if (cur and cur[0] == i and not cur_ch_done(g, i)) else
             ("done" if campaign.is_done(g.save, i, 0) else "locked")), anchor="w")
-        txt(cv, 30, y + 32, t(ch["key"] + "_t"), 11, col, anchor="w")
+        txt(cv, 30, y + 32, t(ch["key"] + "_t"), 11, col, anchor="w", width=112)
         # Портрет соперника главы
         spec = story.rival(ch["rival"])["portrait"]
         if i <= sel:
@@ -60,12 +60,12 @@ def draw_story(g):
     for ei, ev in enumerate(ch["events"]):
         status = campaign.event_status(g.save, sel, ei)
         col = _status_color(status)
-        txt(cv, 214, ey, t(ev["title"]), 11, col, anchor="w")
+        txt(cv, 214, ey, t(ev["title"]), 11, col, anchor="w", width=156)
         txt(cv, 214, ey + 16, t("reward", ev["reward"]["coins"], ev["reward"]["tpl"]),
-            8, COL_DIM, anchor="w")
+            8, COL_DIM, anchor="w", width=156)
         if ev.get("bonus_tpl"):
             txt(cv, 214, ey + 30, t("obj_clean", ev["bonus_tpl"]), 8,
-                COL_GOOD, anchor="w")
+                COL_GOOD, anchor="w", width=156)
         if status == "current":
             add_button(g, 380, ey + 2, 74, 26, t("go"),
                        lambda c=sel, e=ei: g.launch_campaign_event(c, e),
@@ -83,9 +83,9 @@ def draw_story(g):
     else:
         panel(cv, 200, 380, 266, 60, border=COL_PANEL_D)
         obj = "obj_win" if cur[3]["type"] == "race1" else "obj_dist"
-        txt(cv, 214, 398, t("objective", t(obj)), 9, COL_TEXT, anchor="w")
+        txt(cv, 214, 398, t("objective", t(obj)), 9, COL_TEXT, anchor="w", width=240)
         txt(cv, 214, 418, t(ch["key"] + "_t") + " · " + t(cur[3]["title"]),
-            9, COL_ACCENT, anchor="w")
+            9, COL_ACCENT, anchor="w", width=240)
     add_button(g, 130, 610, 220, 40, t("back"), lambda: g.set_state("menu"),
                accent=True)
 

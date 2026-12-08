@@ -215,7 +215,7 @@ def draw_tracks(g):
     mode = g.save.data["selected_mode"]
     xs = (16, 172, 328)
     for i, m in enumerate(MODES):
-        add_button(g, xs[i], 44, 136, 30, t(MODE_KEYS[m]),
+        add_button(g, xs[i], 52, 136, 30, t(MODE_KEYS[m]),
                    lambda mm=m: g.set_mode(mm), accent=(m == mode), size=10)
     for i, tr in enumerate(TRACKS):
         col_i, row = i % 2, i // 2

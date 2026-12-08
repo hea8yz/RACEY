@@ -105,7 +105,8 @@ def draw_cutscene(g):
     panel(cv, 30, 560, 420, 110)
     if g.cut_i < len(g.cut_lines):
         full = t(g.cut_lines[g.cut_i])
-        txt(cv, 240, 615, _typewriter(full, g.cut_t), 12, COL_TEXT)
+        txt(cv, 240, 615, _typewriter(full, g.cut_t), 12, COL_TEXT,
+            width=400, justify="center")
     add_button(g, 330, 676, 120, 32, t("skip"), g.cut_advance, accent=True)
 
 
@@ -126,7 +127,8 @@ def draw_dialog(g):
     panel(cv, 150, 430, 300, 150)
     txt(cv, 165, 452, name, 13, COL_ACCENT if is_rival else COL_GOOD, anchor="w")
     full = t(key)
-    txt(cv, 165, 490, _typewriter(full, g.dlg_t), 11, COL_TEXT, anchor="w")
+    txt(cv, 165, 490, _typewriter(full, g.dlg_t), 11, COL_TEXT, anchor="w",
+        width=268)
     add_button(g, 320, 596, 130, 32, t("skip"), g.dlg_advance, accent=True)
 
 

@@ -83,8 +83,14 @@ def cache_size():
     return len(_img_cache)
 
 
-def txt(cv, x, y, s, size=14, color=COL_TEXT, bold=True, anchor="center"):
-    cv.create_text(x, y, text=s, fill=color, anchor=anchor, font=font(size, bold))
+def txt(cv, x, y, s, size=14, color=COL_TEXT, bold=True, anchor="center",
+        width=None, justify="left"):
+    """Текст; с width — перенос по словам внутри заданной ширины."""
+    kw = {"text": s, "fill": color, "anchor": anchor, "font": font(size, bold)}
+    if width:
+        kw["width"] = width
+        kw["justify"] = justify
+    return cv.create_text(x, y, **kw)
 
 
 def panel(cv, x, y, w, h, border=COL_ACCENT, fill=COL_PANEL, width=2):
