@@ -179,9 +179,15 @@ def draw_garage(g):
         10, COL_DIM)
     panel(cv, 40, 496, 400, 130, border=COL_PANEL_D)
     y = 512
+    cur = g.car if g.car.id != car.id else None
     for key, fn, col in STAT_ROWS:
         txt(cv, 52, y + 7, t(key), 9, COL_DIM, anchor="w")
         bar(cv, 160, y, 250, 12, fn(car) * g.stat_fill, col)
+        if cur is not None:
+            # Метка-призрак: уровень той же характеристики текущей машины
+            gx = 160 + 250 * max(0.0, min(1.0, fn(cur)))
+            cv.create_rectangle(gx - 1, y - 3, gx + 1, y + 15,
+                                fill=COL_TEXT, outline="")
         y += 23
     add_button(g, 24, 340, 52, 44, "◀", lambda: g.change_car(-1))
     add_button(g, 404, 340, 52, 44, "▶", lambda: g.change_car(1))
@@ -315,12 +321,16 @@ def draw_hud(g):
     """Игровой HUD: очки, монеты, кузов, NOS, поломка, пит-стоп, спидометр."""
     cv = g.canvas
     panel(cv, 10, 10, 158, 56)
-    txt(cv, 20, 26, t("score"), 9, COL_DIM, anchor="w")
+    cv.create_rectangle(10, 10, 168, 14, fill=COL_ACCENT, outline="")
+    cv.create_rectangle(18, 20, 26, 28, fill="#ffcd75", outline="#b8860b")
+    txt(cv, 32, 26, t("score"), 9, COL_DIM, anchor="w")
     txt(cv, 20, 48, "%d" % int(g.display_score), 18, COL_TEXT, anchor="w")
     if g.mult > 1.05:
         txt(cv, 158, 48, "x%.1f" % g.mult, 11, COL_ACCENT, anchor="e")
     panel(cv, 320, 10, 150, 40)
-    txt(cv, 330, 24, t("coins"), 9, COL_DIM, anchor="w")
+    cv.create_rectangle(320, 10, 470, 14, fill=COL_ACCENT, outline="")
+    cv.create_rectangle(328, 22, 336, 30, fill="#ffcd75", outline="#b8860b")
+    txt(cv, 342, 24, t("coins"), 9, COL_DIM, anchor="w")
     txt(cv, 330, 40, "+%d" % g.run_coins, 14, COL_ACCENT, anchor="w")
     hcol = COL_GOOD if g.health > 50 else (COL_ACCENT if g.health > 25
                                            else COL_DANGER)
@@ -385,7 +395,12 @@ def draw_over(g):
     cv = g.canvas
     res = g.results or {}
     dim(cv, "gray75")
-    panel(cv, 70, 110, 340, 570)
+    # Анимация появления: панель всплывает снизу и «дозревает»
+    k = g.over_t
+    dy = int((1.0 - k) * 40)
+    panel(cv, 70, 110 + dy, 340, 570)
+    cv.create_rectangle(70, 110 + dy, 410, 118 + dy, fill=COL_ACCENT,
+                        outline="")
     reason = res.get("reason", "wreck")
     if reason == "wreck":
         title, tcol = t("wreck"), COL_DANGER
@@ -396,17 +411,22 @@ def draw_over(g):
         title = t("finished") if not pos else \
             "%s · %s %d" % (t("finished"), t("result_pos"), pos)
         tcol = COL_ACCENT if (pos or 99) <= 3 else COL_TEXT
-    txt(cv, 240, 150, title, 20, tcol)
-    txt(cv, 240, 188, t("result_score"), 10, COL_DIM)
-    txt(cv, 240, 216, "%d" % res.get("score", 0), 26, COL_TEXT)
-    txt(cv, 240, 248, "%s: %d %s" % (t("result_dist"), res.get("dist", 0),
-                                     t("m_unit")), 11, COL_DIM)
-    txt(cv, 240, 272, "%s: +%d" % (t("result_coins"), res.get("coins", 0)),
+    txt(cv, 240, 150 + dy, title, 20, tcol)
+    txt(cv, 240, 188 + dy, t("result_score"), 10, COL_DIM)
+    txt(cv, 240, 216 + dy, "%d" % res.get("score", 0), 26, COL_TEXT)
+    txt(cv, 240, 248 + dy, "%s: %d %s" % (t("result_dist"), res.get("dist", 0),
+                                          t("m_unit")), 11, COL_DIM)
+    txt(cv, 240, 272 + dy, "%s: +%d" % (t("result_coins"), res.get("coins", 0)),
         13, COL_ACCENT)
+    prev_rec = res.get("prev_record")
     if res.get("record"):
         if int(g.ui_time * 3) % 2:
-            txt(cv, 240, 298, t("new_record"), 13, COL_GOOD)
-    y = 322
+            txt(cv, 240, 298 + dy, t("new_record"), 13, COL_GOOD)
+    elif prev_rec is not None:
+        delta = prev_rec - res.get("score", 0)
+        txt(cv, 240, 298 + dy, "%s: %d (+%d)" % (t("record"), prev_rec, delta),
+            10, COL_DIM)
+    y = 322 + dy
     if res.get("standings"):
         txt(cv, 240, y, t("race_results"), 10, COL_DIM)
         y += 22
@@ -417,19 +437,19 @@ def draw_over(g):
             y += 20
     camp = res.get("campaign_reward")
     if res.get("campaign") and camp is not None:
-        y = max(y + 14, 412)
+        y = max(y + 14, 412 + dy)
         txt(cv, 240, y, t("finished") if camp["won"] else t("race_lost"), 13,
             COL_GOOD if camp["won"] else COL_DANGER)
         if camp["won"]:
             txt(cv, 240, y + 24, t("reward", camp["coins"], camp["tpl"]), 11,
-                COL_ACCENT)
+                COL_ACCENT, width=180)
             if camp["bonus"]:
                 txt(cv, 240, y + 46, t("bonus_tpl", camp["bonus"]), 10,
                     COL_GOOD)
-    add_button(g, 100, 620, 130, 42,
+    add_button(g, 100, 620 + dy, 130, 42,
                t("skip") if (res.get("campaign") and camp and camp["won"])
                else t("again"),
                g.campaign_next if (res.get("campaign") and camp
                                    and camp["won"]) else g.start_race,
                accent=True)
-    add_button(g, 250, 620, 130, 42, t("to_menu"), g.go_menu)
+    add_button(g, 250, 620 + dy, 130, 42, t("to_menu"), g.go_menu)

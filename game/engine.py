@@ -216,6 +216,7 @@ class Game:
         self.banner = ""
         self.banner_t = 0.0
         self.countdown = 0.0
+        self.over_t = 0.0
         self.go_flash = 0.0
         self.steer_v = 0.0
         self.pit_total = 0.0
@@ -246,6 +247,8 @@ class Game:
         self.fade = 1.0
         if state == ST_GARAGE:
             self.stat_fill = 0.0
+        if state == ST_OVER:
+            self.over_t = 0.0
         if state != ST_KEYS:
             self.capture_action = None
 
@@ -630,6 +633,8 @@ class Game:
         frame_dt = clamp(now - self._last, 0.0, 0.25)
         self._last = now
         self.ui_time += frame_dt
+        if self.state == ST_OVER:
+            self.over_t = min(1.0, self.over_t + 2.5 * frame_dt)
         if self.fade > 0.0:
             self.fade = max(0.0, self.fade - 3.0 * frame_dt)
 
@@ -1069,6 +1074,7 @@ class Game:
         self.save.data["coins"] += coins
         key = "%s_%s" % (self.mode, self.track.id)
         rows = list(self.save.data["scores"].get(key, []))
+        prev_record = rows[0]["score"] if rows else None
         new_record = (not rows) or int(self.score) > rows[0]["score"]
         rows.append({"score": int(self.score), "dist": int(self.dist),
                      "car": self.car.id})
@@ -1082,6 +1088,7 @@ class Game:
             "coins": coins,
             "dist": int(self.dist),
             "record": new_record,
+            "prev_record": prev_record,
             "pos": pos,
             "standings": standings(self) if self.rivals else None,
         }
