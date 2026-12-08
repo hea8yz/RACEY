@@ -43,7 +43,8 @@ from ui import cutscene, screens
 from ui import story as story_screen
 from ui import tune as tune_screen
 from ui.canvas_pool import PoolCanvas
-from ui.widgets import clear_photo_cache, draw_deco, draw_sprite, fade_overlay, txt
+from ui.widgets import (bar, clear_photo_cache, draw_deco, draw_sprite,
+                        fade_overlay, txt)
 
 CHECKPOINT_GAP = 1500.0
 CHECKPOINT_TIME = 3.5
@@ -214,6 +215,9 @@ class Game:
         self.banner = ""
         self.banner_t = 0.0
         self.countdown = 0.0
+        self.go_flash = 0.0
+        self.steer_v = 0.0
+        self.pit_total = 0.0
         self.results = None
         self.next_traffic_d = 500.0
         self.next_pickup_d = 250.0
@@ -702,10 +706,14 @@ class Game:
         if self.paused:
             return
         self.shake = max(0.0, self.shake - 30.0 * dt)
+        if self.go_flash > 0:
+            self.go_flash = max(0.0, self.go_flash - dt)
         if self.wfx:
             self.wfx.update(dt)
         if self.countdown > 0:
             self.countdown -= dt
+            if self.countdown <= 0.0:
+                self.go_flash = 1.0
             return
 
         track = self.track
@@ -760,6 +768,8 @@ class Game:
             self.speed = min(target, self.speed + accel_eff * dt)
         else:
             self.speed = max(target, self.speed - accel_eff * 0.6 * dt)
+        if self.speed > 380.0:
+            self.shake = max(self.shake, min(3.0, (self.speed - 380.0) * 0.03))
 
         prev_dist = self.dist
         self.dist += self.speed * dt
@@ -776,9 +786,18 @@ class Game:
         if "right" in self.keys:
             dx += 1.0
         center = track.center_x(self.dist)
+        speed_k = 0.5 + 0.5 * min(1.0, self.speed / 200.0)
         if dx:
-            speed_k = 0.5 + 0.5 * min(1.0, self.speed / 200.0)
-            self.player_x += dx * handling_eff * sens * grip_steer * speed_k * dt
+            # Плавный набор поворота: руль доходит до полного за ~0.1 с
+            self.steer_v += (dx - self.steer_v) * min(1.0, 10.0 * dt)
+        elif abs(self.steer_v) > 0.02:
+            # Лёгкий дрифт: машина доезжает вбок по инерции после отпускания
+            self.steer_v *= max(0.0, 1.0 - 6.0 * dt)
+        else:
+            self.steer_v = 0.0
+        if self.steer_v:
+            self.player_x += (self.steer_v * handling_eff * sens * grip_steer
+                              * speed_k * dt)
         road_dx = center - track.center_x(prev_dist)
         self.player_x += road_dx * 0.55
         if dx == 0.0:
@@ -861,6 +880,17 @@ class Game:
                           if d["dist"] >= self.dist - 250]
 
         # --- Трафик ---
+        # Плавный поток: не догоняем впереди идущего, держим дистанцию
+        ordered = sorted(self.traffic, key=lambda e: -e["dist"])
+        leader = None
+        for e in ordered:
+            if leader is not None:
+                gap = leader["dist"] - e["dist"]
+                if gap < 90.0:
+                    e["speed"] = min(e["speed"], leader["speed"])
+                if gap < 55.0:
+                    e["dist"] = leader["dist"] - 55.0
+            leader = e
         for e in list(self.traffic):
             e["dist"] += e["speed"] * dt
             tx = track.center_x(e["dist"]) + e["lane"] * max(20.0, track.width_at(e["dist"]) / 2 - 30)
@@ -960,6 +990,7 @@ class Game:
                 self.pitting = True
                 severity = (HEALTH_MAX - self.health) / HEALTH_MAX
                 self.pit_t = min(PIT_MAX, PIT_MIN + (PIT_MAX - PIT_MIN) * severity)
+                self.pit_total = self.pit_t
                 self.banner = t("pit_enter")
                 self.banner_t = 1.6
 
@@ -986,7 +1017,7 @@ class Game:
             self.traffic.append({
                 "dist": d, "x": track.center_x(d) + lane * track.width_at(d) / 2 * 0.6,
                 "lane": lane,
-                "speed": track.traffic_speed * random.uniform(0.8, 1.05),
+                "speed": track.traffic_speed * random.uniform(0.9, 1.05),
                 "sprite": random.choice(SPR_TRAFFIC),
                 "color": random.choice(SPR_COLORS),
             })
@@ -1259,6 +1290,27 @@ class Game:
             txt(cv, self.player_x + sx, PLAYER_CY + sy + 34,
                 t("hit_source", self.hit_src), 9, COL_DANGER)
 
+        # Пит-стоп: прогресс-бар ремонта и механик-пиксель у боксов
+        if self.pitting:
+            total = max(0.001, self.pit_total)
+            ratio = 1.0 - max(0.0, self.pit_t) / total
+            bar(cv, self.player_x + sx - 40, PLAYER_CY + sy - stats.h - 26,
+                80, 10, ratio, COL_GOOD)
+            mech_x = (track.center_x(self.dist)
+                      + track.width_at(self.dist) / 2 - 18 + sx)
+            wig = int(self.ui_time * 6) % 2
+            my = PLAYER_CY + sy - 6 + wig
+            cv.create_rectangle(mech_x - 4, my - 14, mech_x + 4, my - 4,
+                                fill="#ffcd75", outline="")
+            cv.create_rectangle(mech_x - 5, my - 4, mech_x + 5, my + 8,
+                                fill="#2f5fd0", outline="")
+            cv.create_rectangle(mech_x - 8 + wig * 2, my - 10,
+                                mech_x - 4 + wig * 2, my - 7,
+                                fill="#ffcd75", outline="")
+            cv.create_rectangle(mech_x + 4 - wig * 2, my - 10,
+                                mech_x + 8 - wig * 2, my - 7,
+                                fill="#ffcd75", outline="")
+
         # Линии скорости NOS
         if self.nos_active:
             for i in range(6):
@@ -1281,12 +1333,25 @@ class Game:
             col = COL_ACCENT if int(self.ui_time * 6) % 2 else COL_TEXT
             txt(cv, 240, 200 - int((1.4 - self.banner_t) * 14), self.banner, 20, col)
 
-        # Обратный отсчёт
-        if self.countdown > 0:
-            from ui.widgets import dim
+        # Обратный отсчёт со светофором 3-2-1-GO
+        if self.countdown > 0 or self.go_flash > 0:
+            from ui.widgets import dim, panel
             dim(cv, "gray25")
-            txt(cv, 240, 280, str(int(self.countdown) + 1), 48, COL_ACCENT)
-            txt(cv, 240, 340, t("get_ready"), 14, COL_TEXT)
+            panel(cv, 168, 196, 144, 52)
+            if self.countdown > 0:
+                lit = max(1, 3 - int(self.countdown))
+                txt(cv, 240, 296, str(int(self.countdown) + 1), 48, COL_ACCENT)
+                txt(cv, 240, 352, t("get_ready"), 14, COL_TEXT)
+            else:
+                lit = 3
+                if int(self.go_flash * 8) % 2:
+                    txt(cv, 240, 296, t("go"), 40, COL_GOOD)
+            cols = ("#e43b44", "#ffcd75", "#63c74d")
+            for i, c in enumerate(cols):
+                on = i < lit
+                cv.create_oval(204 + i * 36 - 13, 210, 204 + i * 36 + 13, 236,
+                               fill=c if on else "#20284f",
+                               outline="#f4f4f4" if on else "#8b93b0")
 
         if self.paused:
             screens.draw_pause(self)
