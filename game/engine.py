@@ -17,7 +17,7 @@ from cars.sprites import DECO, SPRITES
 from game import effects, tuning
 from game import inputs
 from game.constants import (BREAK_CHANCE, BREAK_SPEED_HIT,
-                            COL_ACCENT, COL_SHADOW, COL_TEXT,
+                            COL_ACCENT, COL_DANGER, COL_SHADOW, COL_TEXT,
                             DAMAGE_OBSTACLE, DAMAGE_TRAFFIC, DT, FPS,
                             HEALTH_MAX, HEIGHT, INVULN_TIME, MAX_STEPS,
                             MODE_CLASSIC, MODE_RACE, MODE_TIME, NOS_ACCEL,
@@ -230,6 +230,8 @@ class Game:
         self.pitting = False
         self.pit_t = 0.0
         self.hits = 0
+        self.hit_src = ""
+        self.hit_src_t = 0.0
         self.smoke_t = 0.0
         effects.reset(self)
 
@@ -341,7 +343,7 @@ class Game:
         self.car = get_car(self.save.data["selected_car"])
         self.track = TRACKS[self.save.data["selected_track"]]
         self.mode = self.save.data["selected_mode"]
-        if self.mode == MODE_RACE and self.track.laps is None:
+        if not ctx and self.mode == MODE_RACE and self.track.laps is None:
             self.track = CIRCUITS[0]
             self.save.data["selected_track"] = TRACKS.index(self.track)
             self.save.save()
@@ -813,10 +815,8 @@ class Game:
             self.invuln -= dt
         if self.bump_cd > 0:
             self.bump_cd -= dt
-
-        # --- Погода ---
-        if self.wfx and self.weather == "rain" and random.random() < 0.04:
-            add_skid(self, self.player_x, self.dist)
+        if self.hit_src_t > 0:
+            self.hit_src_t -= dt
 
         # --- Круги, чекпоинты и финиш ---
         if track.laps:
@@ -870,8 +870,10 @@ class Game:
                 continue
             sw = SPRITES[e["sprite"]][0] * 3
             sh = SPRITES[e["sprite"]][1] * 3
-            if (abs(e["dist"] - self.dist) < (stats.h + sh) / 2 - 10
-                    and abs(self.player_x - e["x"]) < (stats.w + sw) / 2 - 8):
+            # Коллизия в экранных координатах: y — низ спрайта, как в отрисовке.
+            y = HEIGHT - (e["dist"] - self.dist)
+            if (y - sh < PLAYER_CY - 4 and y > PLAYER_CY - stats.h + 4
+                    and abs(self.player_x - e["x"]) < (stats.w + sw) / 2 - 4):
                 self.traffic.remove(e)
                 if self.invuln <= 0:
                     self.hits += 1
@@ -881,6 +883,8 @@ class Game:
                     self.mult = 1.0
                     self.speed *= 0.55
                     self.shake = 9.0
+                    self.hit_src = t("src_car")
+                    self.hit_src_t = 1.2
                     spawn_sparks(self, self.player_x, PLAYER_CY, 16)
                     self._maybe_break(speed_before)
                     if self.health <= 0:
@@ -891,9 +895,10 @@ class Game:
         if self.rivals:
             update_rivals(self, dt, 1.0)
             for r in self.rivals:
+                ry = HEIGHT - (r.dist - self.dist)
                 if self.bump_cd <= 0 and (
-                        abs(r.dist - self.dist) < (stats.h + r.h) / 2 - 8
-                        and abs(self.player_x - r.x) < (stats.w + r.w) / 2 - 8):
+                        ry - r.h < PLAYER_CY - 4 and ry > PLAYER_CY - stats.h + 4
+                        and abs(self.player_x - r.x) < (stats.w + r.w) / 2 - 4):
                     push = 70.0 if self.player_x <= r.x else -70.0
                     self.player_x += push * dt * 6
                     self.speed *= 0.97
@@ -905,7 +910,9 @@ class Game:
             if p["dist"] < self.dist - 100:
                 self.pickups.remove(p)
                 continue
-            if abs(p["dist"] - self.dist) < 34 and abs(self.player_x - p["x"]) < 30:
+            py = HEIGHT - (p["dist"] - self.dist)
+            if (PLAYER_CY - stats.h - 10 < py < PLAYER_CY + 10
+                    and abs(self.player_x - p["x"]) < stats.w / 2 + 12):
                 self.pickups.remove(p)
                 if p["kind"] == "coin":
                     self.run_coins += 1
@@ -926,8 +933,10 @@ class Game:
             if o["dist"] < self.dist - 100:
                 self.obstacles.remove(o)
                 continue
-            if (self.invuln <= 0 and abs(o["dist"] - self.dist) < (stats.h / 2 + 12)
-                    and abs(self.player_x - o["x"]) < (stats.w / 2 + 10)):
+            oy = HEIGHT - (o["dist"] - self.dist)
+            if (self.invuln <= 0 and oy + 8 > PLAYER_CY - stats.h + 4
+                    and oy - 8 < PLAYER_CY - 4
+                    and abs(self.player_x - o["x"]) < (stats.w + 24) / 2 - 4):
                 self.obstacles.remove(o)
                 speed_before = self.speed
                 self.hits += 1
@@ -936,6 +945,8 @@ class Game:
                 self.mult = 1.0
                 self.speed *= 0.75
                 self.shake = 6.0
+                self.hit_src = t("src_obstacle")
+                self.hit_src_t = 1.2
                 spawn_sparks(self, self.player_x, PLAYER_CY, 8)
                 self._maybe_break(speed_before)
                 if self.health <= 0:
@@ -1236,6 +1247,11 @@ class Game:
                     cv.create_oval(px - stats.w / 2 - 3, PLAYER_CY + sy - stats.h - 2,
                                    px + stats.w / 2 + 3, PLAYER_CY + sy + 4,
                                    outline="#ffe9a8", width=2)
+
+        # Подпись источника последнего удара
+        if self.hit_src_t > 0:
+            txt(cv, self.player_x + sx, PLAYER_CY + sy + 34,
+                t("hit_source", self.hit_src), 9, COL_DANGER)
 
         # Линии скорости NOS
         if self.nos_active:

@@ -139,8 +139,8 @@ def add_skid(g, x, dist):
     s = g.skids[idx]
     s["dist"] = dist
     s["x"] = x
-    s["life"] = 1.4
-    s["max"] = 1.4
+    s["life"] = 0.9
+    s["max"] = 0.9
 
 
 def update_skids(g, dt):
