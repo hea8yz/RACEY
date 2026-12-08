@@ -17,8 +17,9 @@ from cars.sprites import DECO, SPRITES
 from game import effects, tuning
 from game import inputs
 from game.constants import (BREAK_CHANCE, BREAK_SPEED_HIT,
-                            COL_ACCENT, COL_DANGER, COL_SHADOW, COL_TEXT,
-                            DAMAGE_OBSTACLE, DAMAGE_TRAFFIC, DT, FPS,
+                            COL_ACCENT, COL_DANGER, COL_GOOD, COL_SHADOW,
+                            COL_TEXT, DAMAGE_OBSTACLE, DAMAGE_TRAFFIC, DT,
+                            FPS,
                             HEALTH_MAX, HEIGHT, INVULN_TIME, MAX_STEPS,
                             MODE_CLASSIC, MODE_RACE, MODE_TIME, NOS_ACCEL,
                             NOS_CHECKPOINT, NOS_DRAIN, NOS_LAP, NOS_MAX,
