@@ -133,7 +133,7 @@ TRACKS = [
           {"g_a": "#3e8948", "g_b": "#2d6e3a", "road": "#4f566b",
            "edge": "#f4f4f4", "mark": "#f4f4f4"},
           ["clear", "rain"], "tree"),
-    Track("docks", 3, None, 3000, 175,
+    Track("docks", 3, 2, 3000, 175,
           70, 0.005, 30, 0.011, 10, 0.006, 150, 260, 420, 0.95, 210,
           {"g_a": "#1c2233", "g_b": "#222a3d", "road": "#33394d",
            "edge": "#ffcd75", "mark": "#ffcd75"},

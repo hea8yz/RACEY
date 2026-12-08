@@ -45,6 +45,10 @@ _POOL_SLACK = 48
 _TAG_RAISE = getattr(tk.Canvas, "tag_raise", None)
 
 
+def _freeze(opts):
+    return tuple(sorted(opts.items()))
+
+
 class PoolCanvas(tk.Canvas):
     """Canvas с переиспользованием элементов между кадрами."""
 
@@ -54,18 +58,20 @@ class PoolCanvas(tk.Canvas):
         self._cursors = {k: 0 for k in _KINDS}
         self._last_counts = {k: 0 for k in _KINDS}
         self._dirty = False
-        # z-order элемента фиксирован в момент создания. Когда последовательность
-        # отрисовки меняется (частицы, смена экрана), переиспользованный слот
-        # получает чужую глубину: текст HUD оказывается ПОД панелью, тексты меню —
-        # под фоном. _shifted включает tag_raise для переиспользуемых элементов:
-        # последовательные подъёмы в порядке отрисовки восстанавливают
-        # живописный (painter's) порядок для всех типов элементов.
+        # z-order восстанавливается одним проходом в end_frame(): после каждого
+        # элемента в порядке его отрисовки в текущем кадре (_order). Это даёт
+        # детерминированный painter's-порядок без шторма одиночных tag_raise.
         self._shifted = False
+        self._order = []
+        self._opts_cache = {}
+        self._coords_cache = {}
 
     # ---------------- Управление кадрами ----------------
 
     def begin_frame(self):
         """Начало кадра: все пулы снова доступны с нуля."""
+        if self._order:
+            del self._order[:]
         for k in _KINDS:
             self._cursors[k] = 0
 
@@ -87,6 +93,9 @@ class PoolCanvas(tk.Canvas):
                         tk.Canvas.itemconfigure(self, item, state="hidden")
                     except tk.TclError:
                         pass
+                    # Слот скрыт: кэш опций сбрасываем, чтобы при следующем
+                    # переиспользовании itemconfigure вернул видимость.
+                    self._opts_cache.pop(item, None)
                 limit = cur + _POOL_SLACK
                 if len(pool) > limit:
                     for item in pool[limit:]:
@@ -94,7 +103,15 @@ class PoolCanvas(tk.Canvas):
                             tk.Canvas.delete(self, item)
                         except tk.TclError:
                             pass
+                        self._opts_cache.pop(item, None)
+                        self._coords_cache.pop(item, None)
                     del pool[limit:]
+        if counts_changed and _TAG_RAISE is not None:
+            for item in self._order:
+                try:
+                    _TAG_RAISE(self, item)
+                except tk.TclError:
+                    pass
         self._shifted = counts_changed
 
     def _take(self, kind):
@@ -133,28 +150,27 @@ class PoolCanvas(tk.Canvas):
 
     def _reuse(self, kind, coords, opts):
         item, fresh = self._take(kind)
-        if coords:
+        self._order.append(item)
+        if coords and (fresh or self._coords_cache.get(item) != coords):
             try:
                 tk.Canvas.coords(self, item, *coords)
             except tk.TclError:
                 pass
+            self._coords_cache[item] = coords
         allowed = _OPTS_BY_KIND[kind]
         clean = {k: v for k, v in opts.items() if k in allowed and v is not None}
-        # Опции применяем всегда: свежесозданный элемент тоже создан "пустым"
-        # (_create_raw без опций), а переиспользованный мог быть скрыт в
-        # конце прошлого кадра — возвращаем видимость.
+        # Видимость возвращаем всегда при изменении опций: скрытый в конце
+        # прошлого кадра слот имеет сброшенный кэш и получит state=normal.
         if "state" in allowed:
             clean.setdefault("state", "normal")
         if clean:
-            try:
-                tk.Canvas.itemconfigure(self, item, **clean)
-            except tk.TclError:
-                pass
-        if not fresh and self._shifted and _TAG_RAISE is not None:
-            try:
-                _TAG_RAISE(self, item)
-            except tk.TclError:
-                pass
+            frozen = _freeze(clean)
+            if fresh or self._opts_cache.get(item) != frozen:
+                try:
+                    tk.Canvas.itemconfigure(self, item, **clean)
+                except tk.TclError:
+                    pass
+                self._opts_cache[item] = frozen
         return item
 
     # ---------------- Переопределённые create_* ----------------
@@ -188,6 +204,9 @@ class PoolCanvas(tk.Canvas):
                 self._cursors[k] = 0
                 self._last_counts[k] = 0
             self._dirty = False
+            del self._order[:]
+            self._opts_cache.clear()
+            self._coords_cache.clear()
             return
         tk.Canvas.delete(self, tag_or_id)
 

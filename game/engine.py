@@ -17,8 +17,9 @@ from cars.sprites import DECO, SPRITES
 from game import effects, tuning
 from game import inputs
 from game.constants import (BREAK_CHANCE, BREAK_SPEED_HIT,
-                            COL_ACCENT, COL_SHADOW, COL_TEXT,
-                            DAMAGE_OBSTACLE, DAMAGE_TRAFFIC, DT, FPS,
+                            COL_ACCENT, COL_DANGER, COL_GOOD, COL_SHADOW,
+                            COL_TEXT, DAMAGE_OBSTACLE, DAMAGE_TRAFFIC, DT,
+                            FPS,
                             HEALTH_MAX, HEIGHT, INVULN_TIME, MAX_STEPS,
                             MODE_CLASSIC, MODE_RACE, MODE_TIME, NOS_ACCEL,
                             NOS_CHECKPOINT, NOS_DRAIN, NOS_LAP, NOS_MAX,
@@ -43,10 +44,11 @@ from ui import cutscene, screens
 from ui import story as story_screen
 from ui import tune as tune_screen
 from ui.canvas_pool import PoolCanvas
-from ui.widgets import clear_photo_cache, draw_deco, draw_sprite, fade_overlay, txt
+from ui.widgets import (bar, clear_photo_cache, draw_deco, draw_sprite,
+                        fade_overlay, txt)
 
-CHECKPOINT_GAP = 1000.0
-CHECKPOINT_TIME = 5.0
+CHECKPOINT_GAP = 1500.0
+CHECKPOINT_TIME = 3.5
 CHECKPOINT_SCORE = 50
 PLAYER_CY = HEIGHT - 130
 TRACK_INDEX = {tr.id: i for i, tr in enumerate(TRACKS)}
@@ -214,6 +216,10 @@ class Game:
         self.banner = ""
         self.banner_t = 0.0
         self.countdown = 0.0
+        self.over_t = 0.0
+        self.go_flash = 0.0
+        self.steer_v = 0.0
+        self.pit_total = 0.0
         self.results = None
         self.next_traffic_d = 500.0
         self.next_pickup_d = 250.0
@@ -230,6 +236,8 @@ class Game:
         self.pitting = False
         self.pit_t = 0.0
         self.hits = 0
+        self.hit_src = ""
+        self.hit_src_t = 0.0
         self.smoke_t = 0.0
         effects.reset(self)
 
@@ -239,6 +247,8 @@ class Game:
         self.fade = 1.0
         if state == ST_GARAGE:
             self.stat_fill = 0.0
+        if state == ST_OVER:
+            self.over_t = 0.0
         if state != ST_KEYS:
             self.capture_action = None
 
@@ -341,7 +351,7 @@ class Game:
         self.car = get_car(self.save.data["selected_car"])
         self.track = TRACKS[self.save.data["selected_track"]]
         self.mode = self.save.data["selected_mode"]
-        if self.mode == MODE_RACE and self.track.laps is None:
+        if not ctx and self.mode == MODE_RACE and self.track.laps is None:
             self.track = CIRCUITS[0]
             self.save.data["selected_track"] = TRACKS.index(self.track)
             self.save.save()
@@ -623,6 +633,8 @@ class Game:
         frame_dt = clamp(now - self._last, 0.0, 0.25)
         self._last = now
         self.ui_time += frame_dt
+        if self.state == ST_OVER:
+            self.over_t = min(1.0, self.over_t + 2.5 * frame_dt)
         if self.fade > 0.0:
             self.fade = max(0.0, self.fade - 3.0 * frame_dt)
 
@@ -700,10 +712,14 @@ class Game:
         if self.paused:
             return
         self.shake = max(0.0, self.shake - 30.0 * dt)
+        if self.go_flash > 0:
+            self.go_flash = max(0.0, self.go_flash - dt)
         if self.wfx:
             self.wfx.update(dt)
         if self.countdown > 0:
             self.countdown -= dt
+            if self.countdown <= 0.0:
+                self.go_flash = 1.0
             return
 
         track = self.track
@@ -758,6 +774,8 @@ class Game:
             self.speed = min(target, self.speed + accel_eff * dt)
         else:
             self.speed = max(target, self.speed - accel_eff * 0.6 * dt)
+        if self.speed > 380.0:
+            self.shake = max(self.shake, min(3.0, (self.speed - 380.0) * 0.03))
 
         prev_dist = self.dist
         self.dist += self.speed * dt
@@ -774,9 +792,18 @@ class Game:
         if "right" in self.keys:
             dx += 1.0
         center = track.center_x(self.dist)
+        speed_k = 0.5 + 0.5 * min(1.0, self.speed / 200.0)
         if dx:
-            speed_k = 0.5 + 0.5 * min(1.0, self.speed / 200.0)
-            self.player_x += dx * handling_eff * sens * grip_steer * speed_k * dt
+            # Плавный набор поворота: руль доходит до полного за ~0.1 с
+            self.steer_v += (dx - self.steer_v) * min(1.0, 10.0 * dt)
+        elif abs(self.steer_v) > 0.02:
+            # Лёгкий дрифт: машина доезжает вбок по инерции после отпускания
+            self.steer_v *= max(0.0, 1.0 - 6.0 * dt)
+        else:
+            self.steer_v = 0.0
+        if self.steer_v:
+            self.player_x += (self.steer_v * handling_eff * sens * grip_steer
+                              * speed_k * dt)
         road_dx = center - track.center_x(prev_dist)
         self.player_x += road_dx * 0.55
         if dx == 0.0:
@@ -813,10 +840,8 @@ class Game:
             self.invuln -= dt
         if self.bump_cd > 0:
             self.bump_cd -= dt
-
-        # --- Погода ---
-        if self.wfx and self.weather == "rain" and random.random() < 0.04:
-            add_skid(self, self.player_x, self.dist)
+        if self.hit_src_t > 0:
+            self.hit_src_t -= dt
 
         # --- Круги, чекпоинты и финиш ---
         if track.laps:
@@ -861,6 +886,17 @@ class Game:
                           if d["dist"] >= self.dist - 250]
 
         # --- Трафик ---
+        # Плавный поток: не догоняем впереди идущего, держим дистанцию
+        ordered = sorted(self.traffic, key=lambda e: -e["dist"])
+        leader = None
+        for e in ordered:
+            if leader is not None:
+                gap = leader["dist"] - e["dist"]
+                if gap < 90.0:
+                    e["speed"] = min(e["speed"], leader["speed"])
+                if gap < 55.0:
+                    e["dist"] = leader["dist"] - 55.0
+            leader = e
         for e in list(self.traffic):
             e["dist"] += e["speed"] * dt
             tx = track.center_x(e["dist"]) + e["lane"] * max(20.0, track.width_at(e["dist"]) / 2 - 30)
@@ -870,8 +906,10 @@ class Game:
                 continue
             sw = SPRITES[e["sprite"]][0] * 3
             sh = SPRITES[e["sprite"]][1] * 3
-            if (abs(e["dist"] - self.dist) < (stats.h + sh) / 2 - 10
-                    and abs(self.player_x - e["x"]) < (stats.w + sw) / 2 - 8):
+            # Коллизия в экранных координатах: y — низ спрайта, как в отрисовке.
+            y = HEIGHT - (e["dist"] - self.dist)
+            if (y - sh < PLAYER_CY - 4 and y > PLAYER_CY - stats.h + 4
+                    and abs(self.player_x - e["x"]) < (stats.w + sw) / 2 - 4):
                 self.traffic.remove(e)
                 if self.invuln <= 0:
                     self.hits += 1
@@ -881,6 +919,8 @@ class Game:
                     self.mult = 1.0
                     self.speed *= 0.55
                     self.shake = 9.0
+                    self.hit_src = t("src_car")
+                    self.hit_src_t = 1.2
                     spawn_sparks(self, self.player_x, PLAYER_CY, 16)
                     self._maybe_break(speed_before)
                     if self.health <= 0:
@@ -891,9 +931,10 @@ class Game:
         if self.rivals:
             update_rivals(self, dt, 1.0)
             for r in self.rivals:
+                ry = HEIGHT - (r.dist - self.dist)
                 if self.bump_cd <= 0 and (
-                        abs(r.dist - self.dist) < (stats.h + r.h) / 2 - 8
-                        and abs(self.player_x - r.x) < (stats.w + r.w) / 2 - 8):
+                        ry - r.h < PLAYER_CY - 4 and ry > PLAYER_CY - stats.h + 4
+                        and abs(self.player_x - r.x) < (stats.w + r.w) / 2 - 4):
                     push = 70.0 if self.player_x <= r.x else -70.0
                     self.player_x += push * dt * 6
                     self.speed *= 0.97
@@ -905,7 +946,9 @@ class Game:
             if p["dist"] < self.dist - 100:
                 self.pickups.remove(p)
                 continue
-            if abs(p["dist"] - self.dist) < 34 and abs(self.player_x - p["x"]) < 30:
+            py = HEIGHT - (p["dist"] - self.dist)
+            if (PLAYER_CY - stats.h - 10 < py < PLAYER_CY + 10
+                    and abs(self.player_x - p["x"]) < stats.w / 2 + 12):
                 self.pickups.remove(p)
                 if p["kind"] == "coin":
                     self.run_coins += 1
@@ -926,8 +969,10 @@ class Game:
             if o["dist"] < self.dist - 100:
                 self.obstacles.remove(o)
                 continue
-            if (self.invuln <= 0 and abs(o["dist"] - self.dist) < (stats.h / 2 + 12)
-                    and abs(self.player_x - o["x"]) < (stats.w / 2 + 10)):
+            oy = HEIGHT - (o["dist"] - self.dist)
+            if (self.invuln <= 0 and oy + 8 > PLAYER_CY - stats.h + 4
+                    and oy - 8 < PLAYER_CY - 4
+                    and abs(self.player_x - o["x"]) < (stats.w + 24) / 2 - 4):
                 self.obstacles.remove(o)
                 speed_before = self.speed
                 self.hits += 1
@@ -936,6 +981,8 @@ class Game:
                 self.mult = 1.0
                 self.speed *= 0.75
                 self.shake = 6.0
+                self.hit_src = t("src_obstacle")
+                self.hit_src_t = 1.2
                 spawn_sparks(self, self.player_x, PLAYER_CY, 8)
                 self._maybe_break(speed_before)
                 if self.health <= 0:
@@ -949,6 +996,7 @@ class Game:
                 self.pitting = True
                 severity = (HEALTH_MAX - self.health) / HEALTH_MAX
                 self.pit_t = min(PIT_MAX, PIT_MIN + (PIT_MAX - PIT_MIN) * severity)
+                self.pit_total = self.pit_t
                 self.banner = t("pit_enter")
                 self.banner_t = 1.6
 
@@ -975,7 +1023,7 @@ class Game:
             self.traffic.append({
                 "dist": d, "x": track.center_x(d) + lane * track.width_at(d) / 2 * 0.6,
                 "lane": lane,
-                "speed": track.traffic_speed * random.uniform(0.8, 1.05),
+                "speed": track.traffic_speed * random.uniform(0.9, 1.05),
                 "sprite": random.choice(SPR_TRAFFIC),
                 "color": random.choice(SPR_COLORS),
             })
@@ -1015,11 +1063,18 @@ class Game:
     def finish(self, reason):
         from game import campaign
         pos = player_position(self) if self.rivals else None
-        coins = int(self.run_coins + self.score // 40 + self.dist // 10
-                    + (RACE_REWARDS.get(pos, 25) if pos else 0))
+        # 3.0: доход умереннее, множитель за сложность трассы и бонус за чистую езду
+        stars = max(1, self.track.stars)
+        coins = (self.run_coins + int(self.score) // 80 + int(self.dist) // 40)
+        coins = int(coins * (1.0 + (stars - 1) * 0.3))
+        if self.hits == 0:
+            coins = int(coins * 1.15)
+        if pos:
+            coins += RACE_REWARDS.get(pos, 25)
         self.save.data["coins"] += coins
         key = "%s_%s" % (self.mode, self.track.id)
         rows = list(self.save.data["scores"].get(key, []))
+        prev_record = rows[0]["score"] if rows else None
         new_record = (not rows) or int(self.score) > rows[0]["score"]
         rows.append({"score": int(self.score), "dist": int(self.dist),
                      "car": self.car.id})
@@ -1033,6 +1088,7 @@ class Game:
             "coins": coins,
             "dist": int(self.dist),
             "record": new_record,
+            "prev_record": prev_record,
             "pos": pos,
             "standings": standings(self) if self.rivals else None,
         }
@@ -1237,6 +1293,32 @@ class Game:
                                    px + stats.w / 2 + 3, PLAYER_CY + sy + 4,
                                    outline="#ffe9a8", width=2)
 
+        # Подпись источника последнего удара
+        if self.hit_src_t > 0:
+            txt(cv, self.player_x + sx, PLAYER_CY + sy + 34,
+                t("hit_source", self.hit_src), 9, COL_DANGER)
+
+        # Пит-стоп: прогресс-бар ремонта и механик-пиксель у боксов
+        if self.pitting:
+            total = max(0.001, self.pit_total)
+            ratio = 1.0 - max(0.0, self.pit_t) / total
+            bar(cv, self.player_x + sx - 40, PLAYER_CY + sy - stats.h - 26,
+                80, 10, ratio, COL_GOOD)
+            mech_x = (track.center_x(self.dist)
+                      + track.width_at(self.dist) / 2 - 18 + sx)
+            wig = int(self.ui_time * 6) % 2
+            my = PLAYER_CY + sy - 6 + wig
+            cv.create_rectangle(mech_x - 4, my - 14, mech_x + 4, my - 4,
+                                fill="#ffcd75", outline="")
+            cv.create_rectangle(mech_x - 5, my - 4, mech_x + 5, my + 8,
+                                fill="#2f5fd0", outline="")
+            cv.create_rectangle(mech_x - 8 + wig * 2, my - 10,
+                                mech_x - 4 + wig * 2, my - 7,
+                                fill="#ffcd75", outline="")
+            cv.create_rectangle(mech_x + 4 - wig * 2, my - 10,
+                                mech_x + 8 - wig * 2, my - 7,
+                                fill="#ffcd75", outline="")
+
         # Линии скорости NOS
         if self.nos_active:
             for i in range(6):
@@ -1259,12 +1341,25 @@ class Game:
             col = COL_ACCENT if int(self.ui_time * 6) % 2 else COL_TEXT
             txt(cv, 240, 200 - int((1.4 - self.banner_t) * 14), self.banner, 20, col)
 
-        # Обратный отсчёт
-        if self.countdown > 0:
-            from ui.widgets import dim
+        # Обратный отсчёт со светофором 3-2-1-GO
+        if self.countdown > 0 or self.go_flash > 0:
+            from ui.widgets import dim, panel
             dim(cv, "gray25")
-            txt(cv, 240, 280, str(int(self.countdown) + 1), 48, COL_ACCENT)
-            txt(cv, 240, 340, t("get_ready"), 14, COL_TEXT)
+            panel(cv, 168, 196, 144, 52)
+            if self.countdown > 0:
+                lit = max(1, 3 - int(self.countdown))
+                txt(cv, 240, 296, str(int(self.countdown) + 1), 48, COL_ACCENT)
+                txt(cv, 240, 352, t("get_ready"), 14, COL_TEXT)
+            else:
+                lit = 3
+                if int(self.go_flash * 8) % 2:
+                    txt(cv, 240, 296, t("go"), 40, COL_GOOD)
+            cols = ("#e43b44", "#ffcd75", "#63c74d")
+            for i, c in enumerate(cols):
+                on = i < lit
+                cv.create_oval(204 + i * 36 - 13, 210, 204 + i * 36 + 13, 236,
+                               fill=c if on else "#20284f",
+                               outline="#f4f4f4" if on else "#8b93b0")
 
         if self.paused:
             screens.draw_pause(self)

@@ -17,7 +17,7 @@ import traceback
 import tkinter as tk
 import tkinter.messagebox as mb
 
-from game.constants import VERSION
+from game.constants import HEIGHT, VERSION, WIDTH
 
 
 def _error_log_path():
@@ -47,7 +47,15 @@ def main():
     try:
         root = tk.Tk()
         root.title("RACEY v%s" % VERSION)
-        root.geometry("480x720")
+        # Окно по центру экрана
+        root.update_idletasks()
+        if hasattr(root, "winfo_screenwidth"):
+            sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+            root.geometry("%dx%d+%d+%d" % (WIDTH, HEIGHT,
+                                           max(0, (sw - WIDTH) // 2),
+                                           max(0, (sh - HEIGHT) // 2)))
+        else:
+            root.geometry("%dx%d" % (WIDTH, HEIGHT))
         root.resizable(False, False)
         Game(root)
         root.mainloop()
