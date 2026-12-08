@@ -27,11 +27,11 @@ from ui.widgets import (add_button, bar, dim, draw_deco, draw_sprite, panel,
 SKY_BANDS = ["#2a2a4a", "#313565", "#3a4078", "#454d8a"]
 
 STAT_ROWS = (
-    ("stat_power", lambda c: c.power / 480.0, COL_DANGER),
-    ("stat_accel", lambda c: c.accel / 215.0, COL_ACCENT),
-    ("stat_brake", lambda c: c.brake / 400.0, COL_GOOD),
+    ("stat_power", lambda c: c.power / 500.0, COL_DANGER),
+    ("stat_accel", lambda c: c.accel / 230.0, COL_ACCENT),
+    ("stat_brake", lambda c: c.brake / 410.0, COL_GOOD),
     ("stat_grip", lambda c: (c.grip - 0.75) / 0.45, "#63c74d"),
-    ("stat_handling", lambda c: c.handling / 300.0, "#2ce8f5"),
+    ("stat_handling", lambda c: c.handling / 310.0, "#2ce8f5"),
 )
 
 
