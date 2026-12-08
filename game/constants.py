@@ -2,7 +2,7 @@
 Общие константы игры RACEY v2.0.
 """
 
-VERSION = "2.0"
+VERSION = "3.0"
 
 WIDTH, HEIGHT = 480, 720
 FPS = 60
